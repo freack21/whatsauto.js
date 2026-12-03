@@ -126,3 +126,17 @@
 
 - fix: new logins failed with `Connection Status : 405` before any QR / pairing code. WhatsApp refuses the WhatsApp Web version Baileys ships and publishes (`2.3000.1043857760`); the current version is now read from web.whatsapp.com (`fetchLatestWaWebVersion`), falling back to Baileys' published one. A 405 also forgets the cached version, so the retry uses the current one
 - 2.3.2 was published without this fix
+
+### v2.4.0
+
+- feat: pluggable credential storage: `authStore` option with the `AuthStore` interface (`read`, `write`, `remove`, `list`); `FileAuthStore` (default, same files as before) and `MemoryAuthStore` included; `loadSessions({ authStore })` and `loadSessionNames(store)` read any store
+- feat: coded errors: `AutoWAError.code` (`NOT_CONNECTED`, `NOT_ON_WHATSAPP`, `INVALID_NUMBER`, `RATE_LIMITED`, `MEDIA_FETCH_FAILED`, `LOGGED_OUT`, `UNKNOWN`) and `retryable`; sends fail fast with `NOT_CONNECTED` while the session is not connected; `toAutoWAError()` maps Baileys errors
+- feat: readable state: `client.state` + `state` event, `lastQR`, `lastPairingCode`, `me`; `health()` with uptime and sent / failed / received counters; `heartbeat` event (`heartbeatMs`)
+- feat: local numbers: `phoneToJid` turns `0812…` into `62812…` (also `(0812) …`, `0062…`); `defaultCountryCode` option, `setDefaultCountryCode()` and `countryCode` in `phoneToJid`
+- feat: the browser fingerprint is chosen once per session and stored with the credentials, instead of a random one on every reconnect
+- feat: `sendQueue: { minDelayMs, maxDelayMs, perMinute }` paces a session's sends; `humanize: true` shows "typing…" first
+- feat: numbers checked with WhatsApp are cached for 24 h (`receiverCacheTtlMs`, 5000 entries) instead of 5 minutes
+- feat: `stop()` (keeps the device linked) and `logout()` (unlinks it, deletes credentials); `destroy()` is deprecated but unchanged
+- feat: `logger` option: log through your pino logger; Baileys warnings go to a child of it
+- feat: `mediaErrors: "throw"` throws coded errors for failed media instead of replying `failMsg`
+- chore: Baileys 7.0.0 (first stable v7), pinned with `~`
