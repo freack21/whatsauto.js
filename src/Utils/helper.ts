@@ -54,10 +54,22 @@ export const parseMessageStatusCodeToReadable = (
   }
 };
 
+let defaultCountryCode = "62";
+
+/** Country code for numbers written with a leading 0 ("0812..." -> "62812..."). Default "62". */
+export const setDefaultCountryCode = (code: string) => {
+  const digits = String(code).replace(/\D/g, "");
+  if (!digits) throw new ValidationError("Country code must contain digits, e.g. \"62\"");
+  defaultCountryCode = digits;
+};
+
+export const getDefaultCountryCode = () => defaultCountryCode;
+
 export const phoneToJid = ({
   from,
   isGroup = false,
   reverse = false,
+  countryCode,
 }: IWAutoPhoneToJid): string => {
   if (!from) throw new ValidationError('"from" parameter is required!');
   const number = from.toString();
@@ -82,7 +94,14 @@ export const phoneToJid = ({
     return reverse ? groupId : groupId + "@g.us";
   }
 
-  const formatted = user.replace(/\D/g, "");
+  let formatted = user.replace(/\D/g, "");
+  // a local number ("0812...", "(0812) ..."): replace the trunk 0 with the country code
+  if (!number.includes("@") && /^[\s(]*0/.test(user) && !/^[\s(]*00/.test(user)) {
+    formatted = (countryCode ? countryCode.replace(/\D/g, "") : defaultCountryCode) + formatted.slice(1);
+  } else if (!number.includes("@") && /^[\s(]*00/.test(user)) {
+    // international prefix "00": "0062812..." -> "62812..."
+    formatted = formatted.slice(2);
+  }
   return reverse ? formatted : formatted + "@s.whatsapp.net";
 };
 

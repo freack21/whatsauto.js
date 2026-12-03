@@ -4,10 +4,18 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { BufferJSON } from "@whiskeysockets/baileys";
-import { useAtomicAuthState } from "../dist/Utils/auth-state.js";
+import { FileAuthStore, MemoryAuthStore, useStoreAuthState } from "../dist/Utils/auth-state.js";
 import { SentMessages } from "../dist/Utils/sent-messages.js";
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "auth-"));
+/** A session folder "<root>/s_creds" (the FileAuthStore layout). */
+const tmp = () => {
+  const folder = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "auth-")), "s_creds");
+  fs.mkdirSync(folder);
+  return folder;
+};
+const sessionOf = (folder) => path.basename(folder).replace(/_creds$/, "");
+const useAtomicAuthState = (folder, onWarn = () => {}) =>
+  useStoreAuthState(new FileAuthStore(path.dirname(folder), onWarn), sessionOf(folder), onWarn);
 
 test("creds and keys round-trip, with Buffers intact, and no temp files are left", async () => {
   const dir = tmp();
@@ -47,7 +55,7 @@ test("a corrupted key file is reported, not silently ignored", async () => {
   const got = await state.keys.get("session", ["x"]);
   assert.equal(got.x, null);
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /session-x\.json is corrupted/);
+  assert.match(warnings[0], /session-x is corrupted/);
 });
 
 test("a corrupted creds.json falls back to creds.json.bak instead of a new identity", async () => {
@@ -92,9 +100,45 @@ test("concurrent writes to one key end with a complete, valid file", async () =>
 });
 
 test("a non-directory at the session path is refused", async () => {
-  const file = path.join(tmp(), "file");
-  fs.writeFileSync(file, "x");
-  await assert.rejects(useAtomicAuthState(file), /not a directory/);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "auth-"));
+  fs.writeFileSync(path.join(root, "f_creds"), "x");
+  await assert.rejects(useAtomicAuthState(path.join(root, "f_creds")), /not a directory/);
+});
+
+test("FileAuthStore lists sessions with credentials and removes a whole session", async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "auth-"));
+  const store = new FileAuthStore(root);
+  await store.write("tenant-1", "creds", "{}");
+  await store.write("tenant-2", "creds", "{}");
+  fs.mkdirSync(path.join(root, "empty_creds"));
+  assert.deepEqual((await store.list()).sort(), ["tenant-1", "tenant-2"]);
+  await store.remove("tenant-1");
+  assert.deepEqual(await store.list(), ["tenant-2"]);
+  assert.equal(await store.read("tenant-1", "creds"), null);
+});
+
+test("any AuthStore works: a session saved in a MemoryAuthStore reloads with the same identity", async () => {
+  const store = new MemoryAuthStore();
+  const first = await useStoreAuthState(store, "t1");
+  await first.saveCreds();
+  await first.state.keys.set({ session: { "1.0": Buffer.from("k") } });
+  assert.deepEqual(await store.list(), ["t1"]);
+  assert.equal(typeof (await store.read("t1", "creds")), "string", "values are JSON text");
+
+  const second = await useStoreAuthState(store, "t1");
+  assert.deepEqual(second.state.creds.noiseKey, first.state.creds.noiseKey);
+  assert.equal(Buffer.from((await second.state.keys.get("session", ["1.0"]))["1.0"]).toString(), "k");
+  await second.state.keys.set({ session: { "1.0": null } });
+  assert.equal(await store.read("t1", "session-1.0"), null);
+});
+
+test("a corrupted value in any store is reported, not silently ignored", async () => {
+  const store = new MemoryAuthStore();
+  await store.write("t1", "session-9", "{oops");
+  const warnings = [];
+  const { state } = await useStoreAuthState(store, "t1", (m) => warnings.push(m));
+  assert.equal((await state.keys.get("session", ["9"]))["9"], null);
+  assert.match(warnings.join(), /session-9 is corrupted/);
 });
 
 // ---- SentMessages (getMessage) ----

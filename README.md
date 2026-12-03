@@ -120,12 +120,23 @@ The main entry point for the library.
   - `autoRestart`: (boolean, default `true`) Keep the session alive: after a logout (device unlinked from the phone) the old credentials are removed and a new QR code / pairing code is generated automatically; when reconnect retries run out it tries again after 30 seconds. `destroy()` and a replaced connection (session opened elsewhere) still stop it. Set `false` to stop on disconnect like before.
   - `phoneNumber`: (string) Use pairing code with this number.
   - `logging`: (boolean) Enable/disable console logs.
+  - `authStore`: (`AuthStore`) Where credentials live. Default `FileAuthStore` (folders in the credentials dir). See *Gateways* below.
+  - `defaultCountryCode`: (string) For numbers written with a leading 0 (`"0812…"` → `"62812…"`). Default `"62"` (`setDefaultCountryCode`).
+  - `sendQueue`: (`{ minDelayMs, maxDelayMs, perMinute }`) Send one message at a time with a random pause and a per-minute cap. Default off.
+  - `humanize`: (boolean) Show "typing…" before a text, longer for longer texts. Default `false`.
+  - `mediaErrors`: (`"reply"` | `"throw"`) A media message that can't be sent: reply `failMsg` (default) or throw a coded `AutoWAError`.
+  - `heartbeatMs`: (number) Emit `heartbeat` with `health()` this often while connected. Default 60000, `0` = off.
+  - `receiverCacheTtlMs`: (number) How long a number checked with WhatsApp stays known. Default 24h.
+  - `logger`: (pino logger) Log through your logger (with `{ session }`) instead of the console.
 
 **Main Methods**
 | Method | Description |
 | :--- | :--- |
 | `initialize()` | Starts the WhatsApp connection. |
-| `destroy(full?)` | Stops the session. If `full` is true, deletes session files. |
+| `stop()` | Stops the connection; the device stays linked, `initialize()` reconnects without a new login. |
+| `logout()` | Unlinks the device on the phone, deletes the credentials and stops. |
+| `destroy(full?)` | *Deprecated.* Logs out when connected and stops; `full` also deletes the credentials. |
+| `health()` | State, account, uptime and sent / failed / received counters. |
 | `sendText({ to, text })` | Sends a text message. |
 | `sendImage({ to, media, text })` | Sends an image (URL or Buffer). |
 | `sendVideo({ to, media, text })` | Sends a video. |
@@ -224,6 +235,9 @@ client.on("message", async (msg) => {
 import { phoneToJid } from "whatsauto.js";
 
 phoneToJid({ from: "6281234567890" });            // "6281234567890@s.whatsapp.net"
+phoneToJid({ from: "0812-3456-7890" });           // "6281234567890@s.whatsapp.net" (default country code 62)
+phoneToJid({ from: "+62 812 3456 7890" });        // "6281234567890@s.whatsapp.net"
+phoneToJid({ from: "0123456789", countryCode: "60" }); // "60123456789@s.whatsapp.net"
 phoneToJid({ from: "123456789012345@lid" });      // "123456789012345@lid"
 ```
 
@@ -281,6 +295,54 @@ client.on("group-left", (e) => { /* the bot is gone: e.reason, e.removedBy, e.gr
 - `group-member-update` still fires for every change, as before.
 
 ---
+
+## 🏭 Gateways & multi-tenant apps
+
+**Connection state.** `client.state` is `"idle" | "connecting" | "qr" | "connected" | "logged-out" | "stopped"`
+(also the `state` event), with `client.lastQR`, `client.lastPairingCode` and `client.me`
+(`{ jid, lid?, name? }`). `client.health()` adds uptime and counters; `heartbeat` events carry it.
+
+**Errors you can act on.** Sends throw `AutoWAError` with a `code` and `retryable`:
+
+| `code` | Meaning | Retry? |
+| :--- | :--- | :--- |
+| `NOT_CONNECTED` | the session is not connected right now | later |
+| `NOT_ON_WHATSAPP` | the number has no WhatsApp account | no |
+| `INVALID_NUMBER` | malformed number / jid | no |
+| `RATE_LIMITED` | WhatsApp refused, too many messages | later, slower |
+| `MEDIA_FETCH_FAILED` | media URL / upload failed (with `mediaErrors: "throw"`) | maybe |
+| `LOGGED_OUT` | needs a new login | no |
+| `UNKNOWN` | anything else | later |
+
+```ts
+try {
+  await client.sendText({ to: "0812...", text: "Halo" });
+} catch (error) {
+  if (error instanceof AutoWAError && !error.retryable) markFailed(error.code);
+  else retryLater();
+}
+```
+
+**Credentials anywhere.** Implement `AuthStore` to keep sessions in a database, so a gateway can move
+between hosts without new logins. Values are JSON text; keys are `"creds"`, `"<type>-<id>"` and
+`"whatsauto-meta"`. `FileAuthStore` (default) and `MemoryAuthStore` are included.
+
+```ts
+import { AutoWA, AuthStore, loadSessions } from "whatsauto.js";
+
+const sqlStore: AuthStore = {
+  read: async (id, key) => (await db.get("SELECT value FROM wa_auth WHERE session=? AND key=?", id, key))?.value ?? null,
+  write: async (id, key, value) => db.run("INSERT OR REPLACE INTO wa_auth(session,key,value) VALUES(?,?,?)", id, key, value),
+  remove: async (id, key) => key ? db.run("DELETE FROM wa_auth WHERE session=? AND key=?", id, key) : db.run("DELETE FROM wa_auth WHERE session=?", id),
+  list: async () => (await db.all("SELECT DISTINCT session FROM wa_auth WHERE key='creds'")).map((r) => r.session),
+};
+
+const client = new AutoWA("tenant-1", { authStore: sqlStore, sendQueue: { minDelayMs: 1500, maxDelayMs: 4000, perMinute: 20 } });
+await loadSessions({ authStore: sqlStore }); // after a restart
+```
+
+**Same device on every reconnect.** The browser shown under *Linked devices* is chosen once per
+session and kept in the auth store.
 
 ## 🧑‍💻 Development
 

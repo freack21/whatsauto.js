@@ -12,10 +12,11 @@ import makeWASocket, {
   WAVersion,
   proto,
 } from "@whiskeysockets/baileys";
-import { useAtomicAuthState } from "../Utils/auth-state.js";
+import { AuthStore, FileAuthStore, useStoreAuthState } from "../Utils/auth-state.js";
+import { SendQueue } from "../Utils/send-queue.js";
 import { SentMessages } from "../Utils/sent-messages.js";
-import { AutoWAEvents, CREDENTIALS, Messages } from "../Defaults/index.js";
-import { ValidationError, AutoWAError } from "../Error/index.js";
+import { AutoWAEvents, Messages } from "../Defaults/index.js";
+import { ValidationError, AutoWAError, AutoWAErrorCode } from "../Error/index.js";
 import {
   IRepliable,
   IWAutoGroupInfo,
@@ -35,13 +36,15 @@ import {
   IWAutoSendSticker,
   IStickerOptions,
   IWAutoDeleteMessage,
+  SessionState,
+  IWAutoHealth,
+  IWAutoMe,
 } from "../Types/index.js";
 import {
   parseMessageStatusCodeToReadable,
   getMediaMimeType,
   phoneToJid,
   createDelay,
-  isSessionExist,
   getRandomFromArrays,
   getContextInfo,
   withoutPlaceholderMediaUrl,
@@ -60,8 +63,25 @@ const P = pino({
 });
 
 const MAX_RETRY = 10;
-const RECEIVER_CACHE_TTL = 5 * 60 * 1000;
-const RECEIVER_CACHE_MAX = 1000;
+const RECEIVER_CACHE_TTL = 24 * 60 * 60 * 1000;
+const RECEIVER_CACHE_MAX = 5000;
+/** Key in the auth store for whatsauto.js's own per-session data (the browser fingerprint). */
+const META_KEY = "whatsauto-meta";
+
+/** A Baileys / network error -> a coded AutoWAError. */
+export function toAutoWAError(error: unknown, context: { media?: boolean } = {}): AutoWAError {
+  if (error instanceof AutoWAError) return error;
+  const e = error as { message?: string; output?: { statusCode?: number }; data?: unknown; code?: string };
+  const message = String(e?.message ?? error);
+  const status = e?.output?.statusCode;
+  let code: AutoWAErrorCode = "UNKNOWN";
+  if (status === 429 || /rate-overlimit|rate limit|too many/i.test(message)) code = "RATE_LIMITED";
+  else if (status === 401 || /logged ?out/i.test(message)) code = "LOGGED_OUT";
+  else if (status === 428 || status === 408 || /connection (closed|lost)|not connected|socket/i.test(message)) code = "NOT_CONNECTED";
+  else if (context.media && /fetch|ENOTFOUND|ECONN|ETIMEDOUT|EAI_AGAIN|status code|hang up|media|upload|stream/i.test(message + (e?.code ?? "")))
+    code = "MEDIA_FETCH_FAILED";
+  return new AutoWAError(message, code);
+}
 
 export class AutoWA {
   public logger: Logger;
@@ -82,6 +102,17 @@ export class AutoWA {
   private receiverCache: Map<string, number> = new Map();
   /** Recently sent messages, answered to `getMessage` when a device asks for a message again. */
   private sentMessages = new SentMessages();
+  /** Where this session's credentials live (`options.authStore`, default `FileAuthStore`). */
+  public readonly authStore: AuthStore;
+  /** Connection state, also emitted as the `state` event. */
+  public state: SessionState = "idle";
+  /** The last QR code (null once connected). */
+  public lastQR: string | null = null;
+  /** The last pairing code (null once connected). */
+  public lastPairingCode: string | null = null;
+  private sendQueue?: SendQueue;
+  private heartbeatTimer?: NodeJS.Timeout;
+  private stats = { startedAt: Date.now(), connectedAt: null as number | null, sent: 0, failed: 0, received: 0 };
   defaultStickerProps: IStickerOptions = {
     pack: "whatsauto.js",
     author: "freack21",
@@ -89,8 +120,7 @@ export class AutoWA {
   };
 
   constructor(sessionId: string, options?: IWAutoSessionConfig) {
-    if (isSessionExist(sessionId) && sessions.get(sessionId))
-      throw new ValidationError(Messages.sessionAlreadyExist(sessionId));
+    if (sessions.get(sessionId)) throw new ValidationError(Messages.sessionAlreadyExist(sessionId));
 
     const defaultOptions: IWAutoSessionConfig = {
       printQR: true,
@@ -102,6 +132,8 @@ export class AutoWA {
     this.options = { ...defaultOptions, ...options };
     this.retryCount = 0;
     this.logger = new Logger(sessionId, this);
+    this.authStore = this.options.authStore ?? new FileAuthStore(undefined, (m) => this.logger.warn(`[auth] ${m}`));
+    if (this.options.sendQueue) this.sendQueue = new SendQueue(this.options.sendQueue);
     this.groups = new GroupManager({
       sessionId,
       logger: this.logger,
@@ -209,11 +241,72 @@ export class AutoWA {
     return version;
   }
 
-  private removeCredentials() {
-    const dir = path.resolve(CREDENTIALS.DIR_NAME, this.sessionId + CREDENTIALS.PREFIX);
-    if (fs.existsSync(dir)) {
-      fs.rmSync(dir, { force: true, recursive: true });
+  private async removeCredentials() {
+    await this.authStore.remove(this.sessionId).catch((error) => this.logger.warn(`Failed remove credentials: ${(error as Error).message}`));
+  }
+
+  private setState(state: SessionState) {
+    if (this.state === state) return;
+    this.state = state;
+    this.events.emit("state", state);
+  }
+
+  /** The logged-in account, or null when not connected. */
+  get me(): IWAutoMe | null {
+    const user = this.connected ? this.sock?.user : undefined;
+    if (!user) return null;
+    return {
+      jid: phoneToJid({ from: user.id }),
+      ...(user.lid ? { lid: phoneToJid({ from: user.lid }) } : {}),
+      ...(user.name || user.notify ? { name: user.name || user.notify } : {}),
+    };
+  }
+
+  /** Connection state and counters (also sent as the `heartbeat` event). */
+  public health(): IWAutoHealth {
+    return {
+      sessionId: this.sessionId,
+      state: this.state,
+      connected: this.connected,
+      me: this.me,
+      startedAt: this.stats.startedAt,
+      connectedAt: this.stats.connectedAt,
+      uptimeMs: this.stats.connectedAt ? Date.now() - this.stats.connectedAt : 0,
+      sent: this.stats.sent,
+      failed: this.stats.failed,
+      received: this.stats.received,
+      queued: this.sendQueue?.pending ?? 0,
+    };
+  }
+
+  private startHeartbeat() {
+    clearInterval(this.heartbeatTimer);
+    const every = this.options.heartbeatMs ?? 60_000;
+    if (every <= 0) return;
+    this.heartbeatTimer = setInterval(() => this.events.emit("heartbeat", this.health()), every);
+    this.heartbeatTimer.unref?.();
+  }
+
+  /**
+   * The browser this session shows on the phone's "Linked devices", chosen once and kept with
+   * the credentials, so a reconnect doesn't look like a different device.
+   */
+  private async browserFor(): Promise<[string, string, string]> {
+    try {
+      const meta = JSON.parse((await this.authStore.read(this.sessionId, META_KEY)) ?? "null");
+      if (Array.isArray(meta?.browser) && meta.browser.length === 3) return meta.browser;
+    } catch {
+      // unreadable meta: choose again
     }
+    const [platform, name] = getRandomFromArrays(
+      [Browsers.macOS, Browsers.ubuntu, Browsers.windows],
+      ["Chrome", "Firefox", "Safari"]
+    );
+    const browser = platform(name) as [string, string, string];
+    await this.authStore
+      .write(this.sessionId, META_KEY, JSON.stringify({ browser }))
+      .catch((error) => this.logger.warn(`Failed save browser: ${(error as Error).message}`));
+    return browser;
   }
 
   private async startSocket(sessionId: string, options: IWAutoSessionConfig) {
@@ -225,25 +318,21 @@ export class AutoWA {
 
       if (this.destroyed) throw new AutoWAError("Session was destroyed");
 
-      const { state, saveCreds } = await useAtomicAuthState(
-        path.resolve(CREDENTIALS.DIR_NAME, sessionId + CREDENTIALS.PREFIX),
-        (message) => this.logger.warn(`[auth] ${message}`)
+      const { state, saveCreds } = await useStoreAuthState(this.authStore, sessionId, (message) =>
+        this.logger.warn(`[auth] ${message}`)
       );
       if (this.destroyed) throw new AutoWAError("Session was destroyed");
 
-      const [platform, browser] = getRandomFromArrays(
-        [Browsers.macOS, Browsers.ubuntu, Browsers.windows],
-        ["Chrome", "Firefox", "Safari"]
-      );
+      const browser = await this.browserFor();
 
       this.cleanupSocket();
 
       this.sock = makeWASocket({
         version,
         auth: state,
-        logger: P,
+        logger: this.options.logger?.child?.({ session: sessionId, module: "baileys" }, { level: "warn" }) ?? P,
         markOnlineOnConnect: false,
-        browser: platform(browser),
+        browser,
         getMessage: this.sentMessages.get,
       });
       this.sock.ev.on("messages.upsert", ({ messages }) => {
@@ -272,6 +361,8 @@ export class AutoWA {
           this.pairingCode = "pending";
           try {
             this.pairingCode = await sock.requestPairingCode(phoneNumber);
+            this.lastPairingCode = this.pairingCode;
+            this.setState("qr");
             this.logger.info(`Pairing Code: ${this.pairingCode}`);
             this.events.emit("pairing-code", this.pairingCode);
           } catch (error) {
@@ -285,6 +376,8 @@ export class AutoWA {
         }
         if (qr && !usePairingCode) {
           this.logger.info("QR Updated!");
+          this.lastQR = qr;
+          this.setState("qr");
           if (this.options.printQR) {
             qrcode.generate(qr, { small: true });
           }
@@ -292,10 +385,13 @@ export class AutoWA {
         }
         if (connection == "connecting") {
           this.logger.info("Connecting...");
+          if (this.state !== "qr") this.setState("connecting");
           this.events.emit("connecting");
         }
         if (connection === "close") {
           this.connected = false;
+          clearInterval(this.heartbeatTimer);
+          this.stats.connectedAt = null;
           // ignore events from a replaced socket or after destroy()
           if (this.destroyed || this.sock !== sock) return;
 
@@ -330,6 +426,7 @@ export class AutoWA {
             // a pairing code is bound to the closed socket; request a new one if not paired yet
             if (!this.sock.authState.creds.registered) this.pairingCode = undefined;
             this.logger.warn(`Retry connecting... (${this.retryCount}x)`);
+            this.setState("connecting");
             await createDelay(this.retryDelayMs);
             if (this.destroyed || this.sock !== sock) return;
             return await this.restartSocket();
@@ -340,11 +437,12 @@ export class AutoWA {
             this.events.emit("disconnected");
 
             if (loggedOut) {
+              this.setState("logged-out");
               this.events.emit("logged-out");
               if (this.options.autoRestart) {
                 // the credentials were revoked: start over with a fresh login (new QR / pairing code)
                 this.cleanupSocket();
-                this.removeCredentials();
+                await this.removeCredentials();
                 this.receiverCache.clear();
                 this.logger.info("Waiting for a new login...");
                 return await this.restartSocket();
@@ -353,6 +451,7 @@ export class AutoWA {
                 await this.destroy(true);
               } catch (error) { }
             } else {
+              this.setState("idle");
               this.cleanupSocket();
               // reconnecting after a replaced connection would just fight the other client
               if (code != DisconnectReason.connectionReplaced) this.scheduleRestart();
@@ -368,6 +467,11 @@ export class AutoWA {
           this.groups.invalidate();
           this.retryCount = 0;
           this.pairingCode = undefined;
+          this.lastQR = null;
+          this.lastPairingCode = null;
+          this.stats.connectedAt = Date.now();
+          this.setState("connected");
+          this.startHeartbeat();
           this.events.emit("connected");
         }
       });
@@ -627,6 +731,7 @@ export class AutoWA {
         this.events.emit("private-message-sent", msg);
       }
     } else {
+      this.stats.received++;
       this.events.emit("message-received", msg);
 
       if (isStory) {
@@ -659,11 +764,59 @@ export class AutoWA {
     this.events.emit("message", msg);
   }
 
+  /**
+   * Stop this session without logging out: the device stays linked on the phone and
+   * `initialize()` (or `loadSessions()` after a restart) reconnects without a new login.
+   */
+  public async stop() {
+    this.logger.info("Stopping...");
+    this.destroyed = true;
+    clearTimeout(this.restartTimer);
+    this.restartTimer = undefined;
+    clearInterval(this.heartbeatTimer);
+    this.cleanupSocket();
+    this.connected = false;
+    this.retryCount = 0;
+    this.pairingCode = undefined;
+    this.stats.connectedAt = null;
+    if (sessions.get(this.sessionId) === this) sessions.delete(this.sessionId);
+    this.setState("stopped");
+    this.logger.info("Stopped!");
+  }
+
+  /**
+   * Log out: unlink the device on the phone, delete the stored credentials and stop. The next
+   * `initialize()` needs a new login (QR / pairing code).
+   */
+  public async logout() {
+    let failure: unknown;
+    try {
+      if (this.connected) await this.sock.logout();
+    } catch (error) {
+      failure = error;
+    } finally {
+      await this.stop();
+      await this.removeCredentials();
+      this.receiverCache.clear();
+      this.setState("logged-out");
+    }
+    if (failure) {
+      const error = toAutoWAError(failure);
+      this.logger.error(`Logout failed: ${error.message}`);
+      throw new AutoWAError(`Logout failed: ${error.message}`, error.code);
+    }
+  }
+
+  /**
+   * @deprecated Use `stop()` (keeps the device linked) or `logout()` (unlinks it). `destroy()`
+   * logs out when connected, and `destroy(true)` also deletes the credentials.
+   */
   public async destroy(full?: boolean) {
     this.logger.info("Destroying...");
     this.destroyed = true;
     clearTimeout(this.restartTimer);
     this.restartTimer = undefined;
+    clearInterval(this.heartbeatTimer);
     let error = false;
     let msg = "";
     try {
@@ -678,7 +831,9 @@ export class AutoWA {
       this.retryCount = 0;
       this.pairingCode = undefined;
 
-      if (full) this.removeCredentials();
+      if (full) await this.removeCredentials();
+      this.stats.connectedAt = null;
+      this.setState("stopped");
 
       if (sessions.get(this.sessionId) === this) sessions.delete(this.sessionId);
       this.receiverCache.clear();
@@ -734,33 +889,44 @@ export class AutoWA {
     return Promise.resolve(filePath);
   }
 
-  private async validateReceiver({ from, isGroup = false }: IWAutoPhoneToJid): Promise<
-    { receiver: string; msg?: undefined } | { receiver?: undefined; msg: string }
-  > {
+  /**
+   * Normalise a receiver and make sure it exists on WhatsApp (cached for `receiverCacheTtlMs`).
+   * Throws `AutoWAError` with `NOT_CONNECTED`, `INVALID_NUMBER` or `NOT_ON_WHATSAPP`.
+   */
+  private async validateReceiver({ from, isGroup = false }: IWAutoPhoneToJid): Promise<{ receiver: string; msg?: undefined }> {
+    if (!this.sock || !this.connected) throw new AutoWAError(`Session ${this.sessionId} is not connected`, "NOT_CONNECTED");
     const oldPhone = from;
-    from = phoneToJid({ from, isGroup });
+    try {
+      from = phoneToJid({ from, isGroup, countryCode: this.options.defaultCountryCode });
+    } catch (error) {
+      throw new AutoWAError((error as Error).message, "INVALID_NUMBER");
+    }
+    if (from.endsWith("@s.whatsapp.net") && !/^\d{7,15}@/.test(from)) {
+      throw new AutoWAError(`${oldPhone} is not a valid phone number`, "INVALID_NUMBER");
+    }
 
+    const ttl = this.options.receiverCacheTtlMs ?? RECEIVER_CACHE_TTL;
     const checkedAt = this.receiverCache.get(from);
-    if (checkedAt && Date.now() - checkedAt < RECEIVER_CACHE_TTL) {
+    if (checkedAt && Date.now() - checkedAt < ttl) {
       return {
         receiver: from,
       };
     }
 
-    const isRegistered = await this.isExist({
-      from,
-      isGroup,
-    } as IWAutoPhoneToJid);
+    let isRegistered: boolean;
+    try {
+      isRegistered = await this.isExist({ from, isGroup } as IWAutoPhoneToJid);
+    } catch (error) {
+      throw toAutoWAError(error);
+    }
     if (!isRegistered) {
       this.receiverCache.delete(from);
-      return {
-        msg: `${oldPhone} is not registered on Whatsapp`,
-      };
+      throw new AutoWAError(`${oldPhone} is not registered on Whatsapp`, "NOT_ON_WHATSAPP");
     }
     if (this.receiverCache.size >= RECEIVER_CACHE_MAX) {
       const now = Date.now();
       for (const [jid, time] of this.receiverCache) {
-        if (now - time >= RECEIVER_CACHE_TTL) this.receiverCache.delete(jid);
+        if (now - time >= ttl) this.receiverCache.delete(jid);
       }
       // still full: evict the oldest entry (Map keeps insertion order)
       if (this.receiverCache.size >= RECEIVER_CACHE_MAX) {
@@ -774,6 +940,50 @@ export class AutoWA {
     };
   }
 
+  /**
+   * Every message goes out here: through the optional send queue, with "typing..." first when
+   * `humanize` is on, counted in `health()`, and with Baileys errors turned into coded errors.
+   */
+  private dispatch(
+    jid: string,
+    content: Parameters<WASocket["sendMessage"]>[1],
+    options?: Parameters<WASocket["sendMessage"]>[2],
+    context: { media?: boolean } = {}
+  ) {
+    const send = async () => {
+      const text = (content as { text?: unknown }).text;
+      if (this.options.humanize && typeof text === "string" && text) await this.typeFor(jid, text);
+      try {
+        const sent = await this.sock.sendMessage(jid, content, options);
+        this.stats.sent++;
+        return sent;
+      } catch (error) {
+        this.stats.failed++;
+        throw toAutoWAError(error, context);
+      }
+    };
+    return this.sendQueue ? this.sendQueue.run(send) : send();
+  }
+
+  /** "typing..." for a time that grows with the text (0.8s to 6s); presence errors are ignored. */
+  private async typeFor(jid: string, text: string) {
+    try {
+      await this.sock.presenceSubscribe(jid).catch(() => {});
+      await this.sock.sendPresenceUpdate("composing", jid);
+      await createDelay(Math.min(6000, Math.max(800, text.length * 60)));
+      await this.sock.sendPresenceUpdate("paused", jid);
+    } catch {
+      // typing is cosmetic
+    }
+  }
+
+  /** Media failures: keep the old behaviour (reply `failMsg`) unless `mediaErrors: "throw"`. */
+  private mediaFailure(error: unknown, kind: string) {
+    const coded = toAutoWAError(error, { media: true });
+    this.logger.error(`Failed send ${kind}: ${coded.message}`);
+    if (this.options.mediaErrors === "throw" || coded.code === "NOT_CONNECTED" || coded.code === "RATE_LIMITED") throw coded;
+  }
+
   public async sendText({ to, text = "", isGroup = false, ...props }: IWAutoSendMessage) {
     const { receiver, msg } = await this.validateReceiver({
       from: to,
@@ -781,7 +991,7 @@ export class AutoWA {
     } as IWAutoPhoneToJid);
     if (msg !== undefined) throw new AutoWAError(msg);
 
-    return await this.sock.sendMessage(
+    return await this.dispatch(
       receiver,
       {
         text: text,
@@ -810,7 +1020,7 @@ export class AutoWA {
     if (msg !== undefined) throw new AutoWAError(msg);
 
     try {
-      return await this.sock.sendMessage(
+      return await this.dispatch(
         receiver,
         {
           image:
@@ -824,10 +1034,11 @@ export class AutoWA {
         },
         {
           quoted: props.answering,
-        }
+        },
+        { media: true }
       );
     } catch (error) {
-      this.logger.error("Failed send media:" + (error as AutoWAError).message);
+      this.mediaFailure(error, "image");
       return await this.sendText({
         to: receiver,
         text: failMsg || "There is error while trying to send the image🥹",
@@ -853,7 +1064,7 @@ export class AutoWA {
     if (msg !== undefined) throw new AutoWAError(msg);
 
     try {
-      return await this.sock.sendMessage(
+      return await this.dispatch(
         receiver,
         {
           video:
@@ -867,10 +1078,11 @@ export class AutoWA {
         },
         {
           quoted: props.answering,
-        }
+        },
+        { media: true }
       );
     } catch (error) {
-      this.logger.error("Failed send media:" + (error as AutoWAError).message);
+      this.mediaFailure(error, "video");
       return await this.sendText({
         to: receiver,
         text: failMsg || "There is error while trying to send the video🥹",
@@ -902,7 +1114,7 @@ export class AutoWA {
     if (msg !== undefined) throw new AutoWAError(msg);
 
     try {
-      return await this.sock.sendMessage(
+      return await this.dispatch(
         receiver,
         {
           fileName: filename,
@@ -918,10 +1130,11 @@ export class AutoWA {
         },
         {
           quoted: props.answering,
-        }
+        },
+        { media: true }
       );
     } catch (error) {
-      this.logger.error("Failed send media:" + (error as AutoWAError).message);
+      this.mediaFailure(error, "document");
       return await this.sendText({
         to: receiver,
         text: failMsg || "There is error while trying to send the document",
@@ -947,7 +1160,7 @@ export class AutoWA {
     if (msg !== undefined) throw new AutoWAError(msg);
 
     try {
-      return await this.sock.sendMessage(
+      return await this.dispatch(
         receiver,
         {
           audio:
@@ -961,10 +1174,11 @@ export class AutoWA {
         },
         {
           quoted: props.answering,
-        }
+        },
+        { media: true }
       );
     } catch (error) {
-      this.logger.error("Failed send media:" + (error as AutoWAError).message);
+      this.mediaFailure(error, "audio");
       return await this.sendText({
         to: receiver,
         text: failMsg || "There is error while trying to send the audio🥹",
@@ -981,7 +1195,7 @@ export class AutoWA {
     if (msg !== undefined) throw new AutoWAError(msg);
     if (!answering) throw new AutoWAError("'answering' parameter must be filled");
 
-    return await this.sock.sendMessage(receiver, {
+    return await this.dispatch(receiver, {
       react: {
         text,
         key: answering.key,
@@ -1073,7 +1287,7 @@ export class AutoWA {
     }
 
     try {
-      return await this.sock.sendMessage(
+      return await this.dispatch(
         receiver,
         {
           sticker,
@@ -1081,10 +1295,11 @@ export class AutoWA {
         },
         {
           quoted: props.answering,
-        }
+        },
+        { media: true }
       );
     } catch (error) {
-      this.logger.error("Failed send media:" + (error as AutoWAError).message);
+      this.mediaFailure(error, "sticker");
       return await this.sendText({
         to: receiver,
         text: failMsg || "There is error while trying to send the sticker🥹",
@@ -1101,15 +1316,15 @@ export class AutoWA {
     if (err_msg !== undefined) throw new AutoWAError(err_msg);
 
     try {
-      return await this.sock.sendMessage(receiver, {
+      return await this.dispatch(receiver, {
         forward: msg,
         mentions: props.mentions,
         force: true,
       });
     } catch (error) {
-      const msg = `Failed forward a message: ${(error as AutoWAError).message}`;
-      this.logger.error(msg);
-      throw new AutoWAError(msg);
+      const coded = toAutoWAError(error);
+      this.logger.error(`Failed forward a message: ${coded.message}`);
+      throw new AutoWAError(`Failed forward a message: ${coded.message}`, coded.code);
     }
   }
 

@@ -1,7 +1,6 @@
-import path from "path";
-import fs from "fs";
 import { AutoWA } from "./AutoWA.js";
-import { CREDENTIALS } from "../Defaults/index.js";
+import { AuthStore, FileAuthStore } from "../Utils/auth-state.js";
+import type { IWAutoSessionConfig } from "../Types/index.js";
 
 export * from "./AutoWA.js";
 export * from "./Groups.js";
@@ -31,29 +30,23 @@ export async function deleteAllSessions() {
   }
 }
 
-const getSessionDirNames = () => {
-  const dir = path.resolve(CREDENTIALS.DIR_NAME);
-
-  if (!fs.existsSync(dir)) return [];
-
-  return fs
-    .readdirSync(dir, { withFileTypes: true })
-    .filter((file) => file.isDirectory() && file.name.endsWith(CREDENTIALS.PREFIX))
-    .map((file) => file.name.slice(0, -CREDENTIALS.PREFIX.length))
-    .filter((sessionId) => sessionId !== "");
-};
-
-export async function loadSessionNames() {
-  return getSessionDirNames();
+/** Session ids that have stored credentials (default store: folders in the credentials dir). */
+export async function loadSessionNames(authStore: AuthStore = new FileAuthStore()) {
+  return authStore.list();
 }
 
-export async function loadSessions() {
-  for (const sessionId of getSessionDirNames()) {
+/**
+ * Start every session that has stored credentials. `options` is passed to each `AutoWA`
+ * (use the same `authStore` the sessions were created with).
+ */
+export async function loadSessions(options: IWAutoSessionConfig = {}) {
+  const store = options.authStore ?? new FileAuthStore();
+  for (const sessionId of await store.list()) {
     if (sessions.has(sessionId)) continue;
 
     let client: AutoWA | undefined;
     try {
-      client = new AutoWA(sessionId);
+      client = new AutoWA(sessionId, { ...options, authStore: store });
       await client.initialize();
     } catch (error) {
       const msg = `Failed load session: ${(error as Error).message}`;

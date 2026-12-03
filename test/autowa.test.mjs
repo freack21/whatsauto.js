@@ -61,6 +61,13 @@ function makeFakeSock(overrides = {}) {
   return sock;
 }
 
+/** A client whose fake socket counts as connected (sends need a connection). */
+function makeConnectedClient(sockOverrides = {}, options = {}) {
+  const client = makeClient(sockOverrides, options);
+  client.connected = true;
+  return client;
+}
+
 function makeClient(sockOverrides, options = {}) {
   const id = `test-session-${process.pid}-${++idCounter}`;
   const client = new AutoWA(id, { logging: false, ...options });
@@ -167,7 +174,7 @@ describe("destroy credentials", () => {
 
 describe("receiver cache", () => {
   test("two sends to same number -> onWhatsApp once", async () => {
-    const client = makeClient({});
+    const client = makeConnectedClient({});
     await client.sendText({ to: "6282222222222", text: "a" });
     await client.sendText({ to: "6282222222222", text: "b" });
     assert.deepEqual(client.sock.calls.onWhatsApp, ["6282222222222@s.whatsapp.net"]);
@@ -177,7 +184,7 @@ describe("receiver cache", () => {
 
   test("unregistered number rejects and is not cached", async () => {
     const calls = [];
-    const client = makeClient({
+    const client = makeConnectedClient({
       onWhatsApp: async (jid) => {
         calls.push(jid);
         return [{ exists: false, jid }];
@@ -197,7 +204,7 @@ describe("receiver cache", () => {
     "123@hosted",
   ]) {
     test(`${target} skips onWhatsApp`, async () => {
-      const client = makeClient({});
+      const client = makeConnectedClient({});
       await client.sendText({ to: target, text: "hi" });
       assert.equal(client.sock.calls.onWhatsApp.length, 0);
       assert.equal(client.sock.calls.groupMetadata.length, 0);
@@ -205,15 +212,15 @@ describe("receiver cache", () => {
     });
   }
 
-  test("cache is capped at 1000 and evicts the oldest key", async () => {
-    const client = makeClient({});
+  test("cache is capped at 5000 and evicts the oldest key", async () => {
+    const client = makeConnectedClient({});
     const now = Date.now();
-    for (let i = 0; i < 1000; i++) {
+    for (let i = 0; i < 5000; i++) {
       client.receiverCache.set(`62800000${String(i).padStart(5, "0")}@s.whatsapp.net`, now);
     }
     const oldest = client.receiverCache.keys().next().value;
     await client.sendText({ to: "6289999999999", text: "x" });
-    assert.ok(client.receiverCache.size <= 1000);
+    assert.ok(client.receiverCache.size <= 5000);
     assert.equal(client.receiverCache.has(oldest), false);
     assert.equal(client.receiverCache.has("6289999999999@s.whatsapp.net"), true);
   });
@@ -221,7 +228,7 @@ describe("receiver cache", () => {
 
 describe("sendTyping", () => {
   test("callback error surfaces, presence composing -> paused", async () => {
-    const client = makeClient({});
+    const client = makeConnectedClient({});
     const err = new Error("cb failed");
     await assert.rejects(
       client.sendTyping({
@@ -240,7 +247,7 @@ describe("sendTyping", () => {
 
   test("failing paused update does not mask callback error", async () => {
     const presence = [];
-    const client = makeClient({
+    const client = makeConnectedClient({
       sendPresenceUpdate: async (type) => {
         presence.push(type);
         if (type === "paused") throw new Error("presence failed");
@@ -262,7 +269,7 @@ describe("sendTyping", () => {
 
 describe("forwardMessage", () => {
   test("sendMessage failure -> AutoWAError", async () => {
-    const client = makeClient({
+    const client = makeConnectedClient({
       sendMessage: async () => {
         throw new Error("nope");
       },

@@ -6,6 +6,8 @@ import {
   IWAutoMessage,
   IWAutoDeleteMessage,
   WAutoMessageUpdated,
+  SessionState,
+  IWAutoHealth,
 } from "../Types/index.js";
 
 export abstract class CREDENTIALS {
@@ -20,6 +22,10 @@ export type AutoWAEvents = {
   connected: [];
   disconnected: [];
   "logged-out": [];
+  /** The connection state changed (`client.state`). */
+  state: [SessionState];
+  /** Every `heartbeatMs` while connected. */
+  heartbeat: [IWAutoHealth];
 
   message: [IWAutoMessage];
   "group-message": [IWAutoMessage];

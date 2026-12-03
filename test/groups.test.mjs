@@ -80,6 +80,7 @@ async function makeClient(sockOverrides = {}) {
   created.push(client);
   client.sock = makeSock(sockOverrides);
   await client.setupWASocket(async () => {});
+  client.connected = true; // sends and group actions need a connection
   return client;
 }
 

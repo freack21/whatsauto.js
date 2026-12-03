@@ -1,3 +1,5 @@
+import type { AuthStore } from "../Utils/auth-state.js";
+import type { SendQueueOptions } from "../Utils/send-queue.js";
 import {
   GroupMetadata,
   GroupParticipant,
@@ -27,6 +29,8 @@ export interface IWAutoPhoneToJid {
   from: string | number;
   isGroup?: boolean;
   reverse?: boolean;
+  /** For numbers with a leading 0. Default: `setDefaultCountryCode` ("62"). */
+  countryCode?: string;
 }
 
 export interface IWAutoSendMedia extends IWAutoSendMessage {
@@ -232,6 +236,69 @@ export interface IWAutoSessionConfig {
    * client tries again after a pause. `destroy()` and a replaced connection still stop it.
    */
   autoRestart?: boolean;
+  /**
+   * Where credentials and encryption keys are kept. Default: `FileAuthStore` (one folder per
+   * session in the credentials dir). Use a database-backed store to move a session between hosts
+   * without a new login.
+   */
+  authStore?: AuthStore;
+  /**
+   * Country code for numbers written with a leading 0 ("0812..." -> "62812..."). Default: the
+   * global one (`setDefaultCountryCode`, "62").
+   */
+  defaultCountryCode?: string;
+  /** Pace the sends of this session (one at a time, random pause, per-minute cap). Default: off. */
+  sendQueue?: SendQueueOptions;
+  /** Show "typing..." before a text, for a time proportional to its length. Default `false`. */
+  humanize?: boolean;
+  /**
+   * When an image/video/audio/document/sticker can't be sent: `"reply"` (default, as before) sends
+   * the `failMsg` text instead; `"throw"` throws an `AutoWAError` (`MEDIA_FETCH_FAILED`, ...).
+   */
+  mediaErrors?: "reply" | "throw";
+  /** Emit `heartbeat` with `health()` this often while connected (ms). Default 60000, 0 = off. */
+  heartbeatMs?: number;
+  /** How long a number checked with WhatsApp stays known to exist (ms). Default 24h. */
+  receiverCacheTtlMs?: number;
+  /**
+   * A pino-compatible logger. When set, whatsauto.js logs through it (with `{ session }`) instead of
+   * the console, and Baileys' own warnings go to a child of it.
+   */
+  logger?: ExternalLogger;
+}
+
+/** The part of a pino logger whatsauto.js uses. */
+export interface ExternalLogger {
+  debug(obj: unknown, msg?: string): void;
+  info(obj: unknown, msg?: string): void;
+  warn(obj: unknown, msg?: string): void;
+  error(obj: unknown, msg?: string): void;
+  child?(bindings: Record<string, unknown>, options?: { level?: string }): any;
+}
+
+export type SessionState = "idle" | "connecting" | "qr" | "connected" | "logged-out" | "stopped";
+
+/** `client.health()`: connection state and counters for dashboards. */
+export interface IWAutoHealth {
+  sessionId: string;
+  state: SessionState;
+  connected: boolean;
+  me: IWAutoMe | null;
+  startedAt: number;
+  connectedAt: number | null;
+  uptimeMs: number;
+  sent: number;
+  failed: number;
+  received: number;
+  queued: number;
+}
+
+/** The logged-in account. */
+export interface IWAutoMe {
+  /** Phone-number jid, e.g. "6281234567890@s.whatsapp.net". */
+  jid: string;
+  lid?: string;
+  name?: string;
 }
 
 export interface IStickerOptions {
