@@ -7,6 +7,7 @@ import makeWASocket, {
   downloadMediaMessage,
   Browsers,
   fetchLatestBaileysVersion,
+  fetchLatestWaWebVersion,
   WAMessage,
   WAVersion,
   proto,
@@ -191,6 +192,23 @@ export class AutoWA {
     }, this.restartDelayMs);
   }
 
+  /**
+   * The WhatsApp Web version to connect with. WhatsApp closes the connection (405, before any QR
+   * code) for versions it no longer accepts, and the version Baileys ships or publishes lags
+   * behind, so the current one is read from web.whatsapp.com first.
+   */
+  private async latestWaVersion(): Promise<WAVersion> {
+    try {
+      const web = await fetchLatestWaWebVersion({ signal: AbortSignal.timeout(10_000) });
+      if (web.isLatest) return web.version as WAVersion;
+      this.logger.warn(`Could not read the WhatsApp Web version: ${(web.error as { message?: string } | undefined)?.message ?? "unknown"}`);
+    } catch (error) {
+      this.logger.warn(`Could not read the WhatsApp Web version: ${(error as Error).message}`);
+    }
+    const { version } = await fetchLatestBaileysVersion();
+    return version;
+  }
+
   private removeCredentials() {
     const dir = path.resolve(CREDENTIALS.DIR_NAME, this.sessionId + CREDENTIALS.PREFIX);
     if (fs.existsSync(dir)) {
@@ -201,8 +219,7 @@ export class AutoWA {
   private async startSocket(sessionId: string, options: IWAutoSessionConfig) {
     try {
       if (!this.version) {
-        const { version } = await fetchLatestBaileysVersion();
-        this.version = version;
+        this.version = await this.latestWaVersion();
       }
       const version = this.version;
 
@@ -299,6 +316,11 @@ export class AutoWA {
             loggedOut = true;
           } else if (code == DisconnectReason.connectionReplaced) {
             this.logger.warn("Connection Replaced!");
+          } else if (code == 405) {
+            // WhatsApp refuses an outdated WhatsApp Web version: ask for the current one again
+            this.logger.warn("Connection Status : 405 (outdated WhatsApp Web version, refreshing it)");
+            this.version = undefined;
+            shouldRetry = true;
           } else {
             this.logger.warn("Connection Status : " + code);
             shouldRetry = true;

@@ -119,5 +119,6 @@
 
 ### v2.3.2
 
+- fix: new logins failed with `Connection Status : 405` before any QR / pairing code. WhatsApp refuses the WhatsApp Web version Baileys ships and publishes (`2.3000.1043857760`); the current version is now read from web.whatsapp.com (`fetchLatestWaWebVersion`), falling back to Baileys' published one. A 405 also forgets the cached version, so the retry uses the current one
 - fix: media whose message carries a `url` on the placeholder host `a.whatsapp.net` (some stickers, voice notes and images) failed to download with `ENOTFOUND`; the download now uses the message's `directPath` on WhatsApp's default media host (backport of Baileys master #2900, not yet in a Baileys release)
-- Baileys stays on the latest release, `7.0.0-rc14`. The other unreleased Baileys fix (#2741, `WIN32` → `WIN_HYBRID`) does not affect whatsauto.js: Baileys only advertises that sub-platform for a `Desktop` browser with full history sync, and whatsauto.js uses Chrome / Firefox / Safari
+- Baileys stays on the latest release, `7.0.0-rc14`. The other unreleased Baileys fix (#2741, `WIN32` → `WIN_HYBRID`) does not affect whatsauto.js: Baileys only advertises that sub-platform for a `Desktop` browser with full history sync, and whatsauto.js uses Chrome / Firefox / Safari (all three get a QR code with the current WhatsApp Web version)

@@ -314,6 +314,20 @@ describe("connection handling", () => {
     lastDisconnect: { error: { output: { statusCode } } },
   });
 
+  test("405 (outdated WhatsApp Web version) forgets the version so the retry fetches the current one", async () => {
+    const { client, sock } = await setup();
+    client.version = [2, 3000, 1];
+    client.retryDelayMs = 1;
+    let restarted = 0;
+    client.startSocket = async () => {
+      restarted++;
+    };
+    sock.ev.emit("connection.update", closeWith(405));
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(client.version, undefined);
+    assert.equal(restarted, 1);
+  });
+
   test("open -> connected", async () => {
     const { client, sock, events } = await setup();
     sock.ev.emit("connection.update", { connection: "open" });
