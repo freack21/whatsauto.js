@@ -116,3 +116,8 @@
 - fix: the session (`wa_creds/<id>`) is saved atomically (temporary file, flush, rename), so a process killed while saving can no longer leave a truncated key file. Those showed up as `Bad MAC` / `failed to decrypt` and messages missing on other devices. The folder and file layout are unchanged, existing sessions keep working
 - fix: a corrupted session file is reported in the log (`[auth] ... is corrupted`) instead of being ignored silently; `creds.json` keeps a `creds.json.bak` and falls back to it, so one bad file no longer means a new login
 - fix: sent messages are kept for 24 hours (max 2000) and given to Baileys' `getMessage`, so a device that asks for a message again later than Baileys' own 5-minute cache is still answered
+
+### v2.3.2
+
+- fix: media whose message carries a `url` on the placeholder host `a.whatsapp.net` (some stickers, voice notes and images) failed to download with `ENOTFOUND`; the download now uses the message's `directPath` on WhatsApp's default media host (backport of Baileys master #2900, not yet in a Baileys release)
+- Baileys stays on the latest release, `7.0.0-rc14`. The other unreleased Baileys fix (#2741, `WIN32` → `WIN_HYBRID`) does not affect whatsauto.js: Baileys only advertises that sub-platform for a `Desktop` browser with full history sync, and whatsauto.js uses Chrome / Firefox / Safari

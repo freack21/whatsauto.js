@@ -182,3 +182,29 @@ export function getContextInfo(msg: WAMessage): proto.IContextInfo | null {
   }
   return null;
 }
+
+/** Not a real media host: some messages carry a `url` on it, but their `directPath` is valid. */
+const PLACEHOLDER_MEDIA_HOST = "a.whatsapp.net";
+
+/**
+ * Baileys rc14 rebuilds a download URL from the message's `url` host and `directPath`; a `url` on
+ * `a.whatsapp.net` doesn't resolve (ENOTFOUND). Without that `url` the default media host is
+ * used (backport of Baileys master #2900). Other messages are returned unchanged.
+ */
+export function withoutPlaceholderMediaUrl<T extends { message?: Record<string, any> | null }>(msg: T): T {
+  const content = msg.message;
+  if (!content) return msg;
+  for (const [key, value] of Object.entries(content)) {
+    if (!value || typeof value !== "object" || typeof value.url !== "string") continue;
+    let host = "";
+    try {
+      host = new URL(value.url).host;
+    } catch {
+      continue;
+    }
+    if (host === PLACEHOLDER_MEDIA_HOST && value.directPath) {
+      return { ...msg, message: { ...content, [key]: { ...value, url: undefined } } };
+    }
+  }
+  return msg;
+}

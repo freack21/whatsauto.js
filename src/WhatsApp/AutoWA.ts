@@ -43,6 +43,7 @@ import {
   isSessionExist,
   getRandomFromArrays,
   getContextInfo,
+  withoutPlaceholderMediaUrl,
 } from "../Utils/helper.js";
 import AutoWAEvent from "./AutoWAEvent.js";
 import { GroupManager } from "./Groups.js";
@@ -702,7 +703,7 @@ export class AutoWA {
         throw new AutoWAError(`Invalid media path: ${target} resolves outside the working directory`);
     }
 
-    const buf = await downloadMediaMessage(msg, "buffer", {});
+    const buf = await downloadMediaMessage(withoutPlaceholderMediaUrl(msg), "buffer", {});
 
     if (opts.asBuffer) return Promise.resolve(buf);
 

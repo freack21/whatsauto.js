@@ -376,3 +376,27 @@ describe("makeWebpBuffer", () => {
     assert.ok(again.includes(Buffer.from('"sticker-pack-name":"p2"')));
   });
 });
+
+describe("withoutPlaceholderMediaUrl (Baileys master #2900 backport)", async () => {
+  const { withoutPlaceholderMediaUrl } = await import("../dist/index.js");
+  const DIRECT = "/v/t62.15575-24/123_n.enc?ccb=11-4";
+
+  test("drops a url on a.whatsapp.net so the default media host is used", () => {
+    const msg = { key: { id: "1" }, message: { stickerMessage: { url: `https://a.whatsapp.net${DIRECT}&mms3=true`, directPath: DIRECT, mediaKey: "k" } } };
+    const out = withoutPlaceholderMediaUrl(msg);
+    assert.equal(out.message.stickerMessage.url, undefined);
+    assert.equal(out.message.stickerMessage.directPath, DIRECT);
+    assert.equal(out.message.stickerMessage.mediaKey, "k");
+    assert.equal(msg.message.stickerMessage.url.startsWith("https://a.whatsapp.net"), true, "the original is not changed");
+  });
+
+  test("keeps real media hosts and messages without media", () => {
+    const real = { message: { imageMessage: { url: `https://media-cdn-1.cdn.whatsapp.net${DIRECT}`, directPath: DIRECT } } };
+    assert.equal(withoutPlaceholderMediaUrl(real), real);
+    const noPath = { message: { imageMessage: { url: `https://a.whatsapp.net${DIRECT}` } } };
+    assert.equal(withoutPlaceholderMediaUrl(noPath), noPath, "without a directPath the url is the only way to download");
+    const text = { message: { conversation: "hi" } };
+    assert.equal(withoutPlaceholderMediaUrl(text), text);
+    assert.equal(withoutPlaceholderMediaUrl({}).message, undefined);
+  });
+});
