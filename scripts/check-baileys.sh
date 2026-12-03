@@ -10,7 +10,7 @@ latest=$(timeout 20 npm view "$pkg" dist-tags.latest 2>/dev/null || echo "unknow
 
 if [ "$latest" = "unknown" ]; then
   echo "[baileys] latest version could not be fetched (installed: $installed, declared: $declared)."
-elif [ "$installed" = "$latest" ] && [ "$declared" = "^$latest" ]; then
+elif [ "$installed" = "$latest" ] && { [ "$declared" = "~$latest" ] || [ "$declared" = "^$latest" ] || [ "$declared" = "$latest" ]; }; then
   echo "[baileys] up to date: $latest."
 else
   echo "[baileys] UPDATE REQUIRED: latest $latest, installed $installed, declared $declared." \
