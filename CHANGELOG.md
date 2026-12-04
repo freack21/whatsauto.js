@@ -140,3 +140,13 @@
 - feat: `logger` option: log through your pino logger; Baileys warnings go to a child of it
 - feat: `mediaErrors: "throw"` throws coded errors for failed media instead of replying `failMsg`
 - chore: Baileys 7.0.0 (first stable v7), pinned with `~`
+
+### v2.5.0
+
+- feat: `mimetype` option on `sendImage`, `sendVideo`, `sendAudio`, `sendDocument` and `sendSticker`, passed to WhatsApp as is, so WebP images, MOV videos, MP3 / M4A audio and other formats no longer have to go out as documents. Without it the payload is the same as before (Baileys' `image/jpeg`, `video/mp4`, `image/webp`). Nothing is transcoded
+- feat: `sendAudio` detects MP3 (`audio/mpeg`), M4A (`audio/mp4`), AAC, AMR, WAV, WebM and FLAC from the buffer or the file extension when `mimetype` is not set; Ogg and unknown files keep `audio/ogg; codecs=opus`. `ptt` is an alias of `voiceNote`
+- feat: `sendVideo({ gifPlayback: true })` plays a video as a GIF
+- feat: `sendDocument({ fileName, mimetype })`: `fileName` is the name the recipient sees (`filename` still works); `mimetype` covers names without an extension
+- feat: `sendSticker({ sticker })` / `replyWithSticker()` also take a WebP URL or local path, sent as is
+- feat: incoming messages (and `quotedMessage`) have `mediaInfo`: `{ type, mimetype, fileName, fileSize, seconds, width, height, ptt, gifPlayback, isAnimated }` (`null` without media), so the real document name, voice notes, GIFs and animated stickers can be told apart; `getMediaInfo()` and `detectAudioMimetype()` are exported
+- chore: Baileys 7.0.1, pinned with `~`. Its only change: WhatsApp's `<status>` stanzas (contacts' status updates) are now processed and acked; an unacked one could stall the offline backlog and every live message and receipt behind it. These updates may now reach `story` / `story-received` listeners more often
