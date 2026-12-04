@@ -34,6 +34,7 @@ import {
   IWAutoDownloadMedia,
   IWAutoForwardMessage,
   IWAutoSendSticker,
+  IWAutoSendDocument,
   IStickerOptions,
   IWAutoDeleteMessage,
   SessionState,
@@ -43,6 +44,8 @@ import {
 import {
   parseMessageStatusCodeToReadable,
   getMediaMimeType,
+  getMediaInfo,
+  detectAudioMimetype,
   phoneToJid,
   createDelay,
   getRandomFromArrays,
@@ -602,6 +605,7 @@ export class AutoWA {
       const mimeType = getMediaMimeType(msg);
       const ext = mime.getExtension(mimeType);
       msg.hasMedia = mimeType !== "";
+      msg.mediaInfo = getMediaInfo(msg);
       msg.mediaType = "";
       if (mimeType)
         msg.mediaType =
@@ -1009,6 +1013,7 @@ export class AutoWA {
     isGroup = false,
     media,
     failMsg,
+    mimetype,
     ...props
   }: IWAutoSendMedia) {
     if (!media) throw new AutoWAError("'media' parameter must be Buffer or String URL");
@@ -1030,6 +1035,7 @@ export class AutoWA {
               }
               : media,
           caption: text,
+          ...(mimetype ? { mimetype } : {}),
           mentions: props.mentions,
         },
         {
@@ -1053,6 +1059,8 @@ export class AutoWA {
     isGroup = false,
     media,
     failMsg,
+    mimetype,
+    gifPlayback,
     ...props
   }: IWAutoSendMedia) {
     if (!media) throw new AutoWAError("'media' parameter must be Buffer or String URL");
@@ -1074,6 +1082,8 @@ export class AutoWA {
               }
               : media,
           caption: text,
+          ...(mimetype ? { mimetype } : {}),
+          ...(gifPlayback ? { gifPlayback: true } : {}),
           mentions: props.mentions,
         },
         {
@@ -1096,15 +1106,17 @@ export class AutoWA {
     text = "",
     isGroup = false,
     media,
-    filename,
+    filename: legacyFilename,
+    fileName,
+    mimetype: givenMimetype,
     failMsg,
     ...props
-  }: IWAutoSendMedia & {
-    filename: string;
-  }) {
+  }: IWAutoSendDocument) {
     if (!media) throw new AutoWAError("'media' parameter must be Buffer or String URL");
 
-    const mimetype = mime.getType(filename);
+    const filename = fileName || legacyFilename;
+    if (!filename) throw new AutoWAError("'fileName' parameter must be filled");
+    const mimetype = givenMimetype || mime.getType(filename);
     if (!mimetype) throw new AutoWAError(`Filename must include valid extension`);
 
     const { receiver, msg } = await this.validateReceiver({
@@ -1148,6 +1160,8 @@ export class AutoWA {
     isGroup = false,
     media,
     voiceNote = false,
+    ptt,
+    mimetype: givenMimetype,
     failMsg,
     ...props
   }: Omit<IWAutoSendMedia, "text">) {
@@ -1159,6 +1173,9 @@ export class AutoWA {
     } as IWAutoPhoneToJid);
     if (msg !== undefined) throw new AutoWAError(msg);
 
+    // Baileys labels audio without a mimetype as Ogg/Opus, which breaks MP3 / M4A playback
+    const mimetype = givenMimetype || (await detectAudioMimetype(media));
+
     try {
       return await this.dispatch(
         receiver,
@@ -1169,7 +1186,8 @@ export class AutoWA {
                 url: media,
               }
               : media,
-          ptt: voiceNote,
+          ptt: Boolean(ptt || voiceNote),
+          ...(mimetype ? { mimetype } : {}),
           mentions: props.mentions,
         },
         {
@@ -1253,6 +1271,7 @@ export class AutoWA {
     media,
     failMsg,
     hasMedia,
+    mimetype,
     ...props
   }: IWAutoSendSticker & IStickerOptions) {
     const { receiver, msg } = await this.validateReceiver({
@@ -1277,7 +1296,8 @@ export class AutoWA {
       sticker = await makeWebpBuffer(stickerProps);
     }
 
-    if (!sticker || !Buffer.isBuffer(sticker)) {
+    // a ready WebP: a Buffer, or a URL / local path sent as is
+    if (!sticker || !(Buffer.isBuffer(sticker) || typeof sticker === "string")) {
       return await this.sendText({
         to,
         text: failMsg || "There is error while creating the sticker🥹",
@@ -1290,7 +1310,8 @@ export class AutoWA {
       return await this.dispatch(
         receiver,
         {
-          sticker,
+          sticker: typeof sticker === "string" ? { url: sticker } : sticker,
+          ...(mimetype ? { mimetype } : {}),
           mentions: props.mentions,
         },
         {

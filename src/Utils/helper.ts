@@ -1,10 +1,12 @@
 import { proto, WAMessage } from "@whiskeysockets/baileys";
-import { IWAutoMessage, IWAutoPhoneToJid, WAutoMessageUpdated } from "../Types/index.js";
+import { IWAutoMediaInfo, IWAutoMessage, IWAutoPhoneToJid, WAutoMessageUpdated } from "../Types/index.js";
 import { ValidationError } from "../Error/index.js";
 import * as fs from "fs";
 import path from "path";
 import { CREDENTIALS } from "../Defaults/index.js";
 import axios from "axios";
+import mime from "mime";
+import { fileTypeFromBuffer } from "file-type";
 
 const unwrapMessage = (m: proto.IMessage | null | undefined): proto.IMessage | null | undefined => {
   // unwrap nested wrapper messages (ephemeral / viewOnce / documentWithCaption)
@@ -33,6 +35,102 @@ export const getMediaMimeType = (msg: IWAutoMessage): string => {
       videoMessage?.mimetype ??
       documentMessage?.mimetype
   );
+};
+
+const toNumber = (value: unknown): number | null => {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
+  // protobuf Long
+  const n = typeof (value as { toNumber?: unknown }).toNumber === "function"
+    ? (value as { toNumber: () => number }).toNumber()
+    : Number(value);
+  return Number.isFinite(n) ? n : null;
+};
+
+/**
+ * Details of the media in a message (kind, MIME type, document file name, size, duration,
+ * dimensions, voice note / GIF / animated sticker flags), `null` when it carries no media.
+ */
+export const getMediaInfo = (msg: Pick<WAMessage, "message"> | null | undefined): IWAutoMediaInfo | null => {
+  const message = unwrapMessage(msg?.message);
+  if (!message) return null;
+
+  const { imageMessage, videoMessage, audioMessage, documentMessage, stickerMessage } = message;
+  const found =
+    (imageMessage && (["image", imageMessage] as const)) ||
+    (videoMessage && (["video", videoMessage] as const)) ||
+    (audioMessage && (["audio", audioMessage] as const)) ||
+    (documentMessage && (["document", documentMessage] as const)) ||
+    (stickerMessage && (["sticker", stickerMessage] as const)) ||
+    null;
+  if (!found) return null;
+
+  const [type, media] = found;
+  const m = media as Partial<
+    proto.Message.IImageMessage &
+      proto.Message.IVideoMessage &
+      proto.Message.IAudioMessage &
+      proto.Message.IDocumentMessage &
+      proto.Message.IStickerMessage
+  >;
+  return {
+    type,
+    mimetype: to.string(m.mimetype),
+    fileName: type === "document" && typeof m.fileName === "string" && m.fileName ? m.fileName : null,
+    fileSize: toNumber(m.fileLength),
+    seconds: toNumber(m.seconds),
+    width: toNumber(m.width),
+    height: toNumber(m.height),
+    ptt: type === "audio" && m.ptt === true,
+    gifPlayback: type === "video" && m.gifPlayback === true,
+    isAnimated: type === "sticker" && m.isAnimated === true,
+  };
+};
+
+/** MIME types WhatsApp plays as an audio message, keyed by what detection may report. */
+const AUDIO_MIMETYPES: Record<string, string> = {
+  "audio/mpeg": "audio/mpeg",
+  "audio/mp3": "audio/mpeg",
+  "audio/mp4": "audio/mp4",
+  "audio/x-m4a": "audio/mp4",
+  "audio/m4a": "audio/mp4",
+  "video/mp4": "audio/mp4",
+  "audio/aac": "audio/aac",
+  "audio/x-aac": "audio/aac",
+  "audio/amr": "audio/amr",
+  "audio/wav": "audio/wav",
+  "audio/x-wav": "audio/wav",
+  "audio/wave": "audio/wav",
+  "audio/webm": "audio/webm",
+  "audio/flac": "audio/flac",
+  "audio/x-flac": "audio/flac",
+};
+
+/**
+ * MIME type for an audio send without an explicit `mimetype`: detected from the buffer, or from
+ * the extension of a file path / URL path. `undefined` for Ogg (and anything unknown), so Baileys
+ * keeps its default `audio/ogg; codecs=opus`.
+ */
+export const detectAudioMimetype = async (media: string | Buffer): Promise<string | undefined> => {
+  let detected: string | null | undefined;
+  try {
+    if (Buffer.isBuffer(media)) {
+      detected = (await fileTypeFromBuffer(media))?.mime;
+    } else if (typeof media === "string") {
+      let pathname = media;
+      if (/^https?:\/\//i.test(media)) {
+        try {
+          pathname = new URL(media).pathname;
+        } catch {
+          // keep the raw string
+        }
+      }
+      detected = mime.getType(pathname);
+    }
+  } catch {
+    return undefined;
+  }
+  return detected ? AUDIO_MIMETYPES[detected.toLowerCase()] : undefined;
 };
 
 export const parseMessageStatusCodeToReadable = (

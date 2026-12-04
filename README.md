@@ -138,15 +138,34 @@ The main entry point for the library.
 | `destroy(full?)` | *Deprecated.* Logs out when connected and stops; `full` also deletes the credentials. |
 | `health()` | State, account, uptime and sent / failed / received counters. |
 | `sendText({ to, text })` | Sends a text message. |
-| `sendImage({ to, media, text })` | Sends an image (URL or Buffer). |
-| `sendVideo({ to, media, text })` | Sends a video. |
-| `sendAudio({ to, media, voiceNote })` | Sends audio. Set `voiceNote: true` for PTT (Push-to-Talk). |
-| `sendDocument({ to, media, filename })` | Sends a file/document. |
-| `sendSticker({ to, sticker })` | Sends a sticker (Buffer). |
+| `sendImage({ to, media, text, mimetype? })` | Sends an image (URL, local path or Buffer). |
+| `sendVideo({ to, media, text, mimetype?, gifPlayback? })` | Sends a video; `gifPlayback: true` plays it as a GIF. |
+| `sendAudio({ to, media, ptt?, mimetype? })` | Sends audio. Set `ptt: true` (or `voiceNote: true`) for a voice note. |
+| `sendDocument({ to, media, fileName, mimetype?, text? })` | Sends a file/document under its real name (`filename` still works). |
+| `sendSticker({ to, sticker })` | Sends a sticker: a WebP Buffer, URL or path (`media` makes one from an image/video). |
 | `getProfileInfo(jid)` | Get status and profile picture of a user. |
 | `getGroupInfo(jid)` | Get group metadata (participants, description, etc.). Cached, see *Groups* below. |
 | `getGroups()` | Every group the bot is in. |
 | `forwardMessage({ to, msg })` | Forwards a message. Throws an error if forwarding fails (wrap it in `try/catch`). |
+
+**Media options**
+
+`media` (and a `sticker` string) is a Buffer, an `http(s)` URL or a local file path. Nothing is transcoded: the file goes out as is, labelled with `mimetype`.
+
+- `mimetype`: passed to WhatsApp as is. Without it, images are labelled `image/jpeg`, videos `video/mp4`, stickers `image/webp` and documents get the type of their `fileName` extension. Set it for anything else, e.g. `image/webp`, `video/quicktime`.
+- `sendAudio` without `mimetype` detects MP3 (`audio/mpeg`), M4A (`audio/mp4`), AAC, AMR, WAV, WebM and FLAC from the buffer or the file extension; Ogg and unknown files stay `audio/ogg; codecs=opus`. Voice notes (`ptt: true`) play reliably only as Ogg/Opus.
+- `gifPlayback: true` (`sendVideo`): a short MP4 loops without sound like a GIF. Convert a real `.gif` to MP4 first.
+- `fileName` (`sendDocument`): the name the recipient sees.
+
+```ts
+await client.sendImage({ to, media: "./photo.webp", mimetype: "image/webp" });
+await client.sendVideo({ to, media: buffer, mimetype: "video/quicktime" });
+await client.sendVideo({ to, media: "https://example.com/loop.mp4", gifPlayback: true });
+await client.sendAudio({ to, media: "./song.mp3" }); // audio/mpeg, detected
+await client.sendAudio({ to, media: oggBuffer, ptt: true }); // voice note
+await client.sendDocument({ to, media: buffer, fileName: "Invoice March.pdf", mimetype: "application/pdf" });
+await client.sendSticker({ to, sticker: "https://example.com/sticker.webp" });
+```
 
 **Group Management Methods**
 - `addMemberToGroup({ to, participants })`
@@ -164,6 +183,7 @@ When an event triggers, you receive an `IWAutoMessage` object. It wraps the raw 
 - `text`: Message content (Text/Caption).
 - `hasMedia`: Boolean, true if message contains media.
 - `mediaType`: 'image', 'video', 'audio', etc.
+- `mediaInfo`: details of the media, `null` without media: `{ type, mimetype, fileName, fileSize, seconds, width, height, ptt, gifPlayback, isAnimated }`. `type` is `"image" | "video" | "audio" | "document" | "sticker"`; `fileName` is the document's real name (`null` for other kinds); `ptt` marks a voice note, `gifPlayback` a GIF, `isAnimated` an animated sticker. Also on `quotedMessage`, and as `getMediaInfo(message)` for raw Baileys messages.
 - `isGroup`: Boolean.
 - `isStory`: Boolean.
 - `quotedMessage`: The message this message is replying to (if any).

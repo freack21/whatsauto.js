@@ -35,12 +35,34 @@ export interface IWAutoPhoneToJid {
 
 export interface IWAutoSendMedia extends IWAutoSendMessage {
   /**
-   * Media you want to send
+   * Media you want to send: a Buffer, an http(s) URL or a local file path
    */
   media: string | Buffer;
   sticker?: Buffer;
+  /**
+   * MIME type of `media`, passed to WhatsApp as is (e.g. `"image/webp"`, `"video/quicktime"`,
+   * `"audio/mpeg"`). Omitted: Baileys' default for the kind (`image/jpeg`, `video/mp4`,
+   * `audio/ogg; codecs=opus`), except that `sendAudio` detects MP3 / M4A / AAC / WAV / ... from
+   * the buffer or the file extension. Nothing is transcoded.
+   */
+  mimetype?: string;
+  /** `sendAudio`: send as a voice note (same as `ptt`). Default `false`. */
   voiceNote?: boolean;
+  /** `sendAudio`: send as a voice note (same as `voiceNote`). Default `false`. */
+  ptt?: boolean;
+  /** `sendVideo`: play the video as a looping GIF (no sound). Default `false`. */
+  gifPlayback?: boolean;
   failMsg?: string;
+}
+
+export interface IWAutoSendDocument extends IWAutoSendMedia {
+  /**
+   * File name the recipient sees, e.g. `"report.pdf"`. Its extension gives the MIME type when
+   * `mimetype` is not set. One of `fileName` / `filename` is required.
+   */
+  fileName?: string;
+  /** Same as `fileName` (the original option name). */
+  filename?: string;
 }
 
 export interface IWAutoSendSticker extends IWAutoSendMessage {
@@ -49,9 +71,12 @@ export interface IWAutoSendSticker extends IWAutoSendMessage {
    */
   media?: Buffer | string;
   /**
-   * Sticker you want to send
+   * Sticker you want to send, sent as is: a WebP Buffer, or an http(s) URL / local path of a
+   * WebP file
    */
-  sticker?: Buffer | null;
+  sticker?: Buffer | string | null;
+  /** MIME type of `sticker`. Default `image/webp`. */
+  mimetype?: string;
   hasMedia?: boolean;
   failMsg?: string;
 }
@@ -99,7 +124,7 @@ export interface IRepliable {
    * reply this message with Sticker
    */
   replyWithSticker: (
-    sticker: Buffer | null,
+    sticker: Buffer | string | null,
     data?: Partial<IWAutoSendSticker & IStickerOptions>
   ) => Promise<WAMessage | undefined>;
 
@@ -139,6 +164,12 @@ export interface IWAutoMessage extends WAMessage, IRepliable {
    * Media type of this message
    */
   mediaType: string;
+
+  /**
+   * Details of the media in this message (document file name, MIME type, size, voice note,
+   * GIF / animated sticker flags), `null` when it has none
+   */
+  mediaInfo: IWAutoMediaInfo | null;
 
   /**
    * Text of this message
@@ -204,6 +235,27 @@ export interface IWAutoMessage extends WAMessage, IRepliable {
    * Message sender Jid
    */
   receiver: string;
+}
+
+export interface IWAutoMediaInfo {
+  /** The WhatsApp message kind (a sticker is `"sticker"` here, while `mediaType` says `"image"`) */
+  type: "image" | "video" | "audio" | "document" | "sticker";
+  /** MIME type as sent, e.g. `"application/pdf"`, `"audio/ogg; codecs=opus"` */
+  mimetype: string;
+  /** Document file name as sent (`null` for other kinds or when missing) */
+  fileName: string | null;
+  /** Size in bytes */
+  fileSize: number | null;
+  /** Duration of audio / video, in seconds */
+  seconds: number | null;
+  width: number | null;
+  height: number | null;
+  /** Audio sent as a voice note */
+  ptt: boolean;
+  /** Video sent as a GIF */
+  gifPlayback: boolean;
+  /** Animated sticker */
+  isAnimated: boolean;
 }
 
 export type WAutoMessageUpdated = WAMessageUpdate & {
