@@ -167,3 +167,7 @@
 - fix: `msg.forward()` of a sticker with sound sends the unwrapped form (wrapped on the wire by the hook) instead of the raw wrapper
 - change: `buildAudioStickerMessage()` returns the unwrapped form `{ stickerMessage: { ..., audioMessage }, messageContextInfo }` (it returned the `audioStickerMessage` wrapper) and sets `stickerSentTs`; `buildAudioStickerContent()` still returns the wrapper
 - feat: exported `wrapAudioSticker`, `makeAudioStickerPatch`, `toAudioStickerRelayContent`, `streamingSidecar`, `encryptMedia`, `audioStreamingSidecar`, `isAnimatedWebp`, `SoundStickerCache`, `STICKER_AUDIO_MAX_BYTES`
+
+### Unreleased
+
+- docs: stickers with sound are no longer marked experimental: sending, replies and receiving were verified on Android and iPhone with 2.6.1

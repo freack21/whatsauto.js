@@ -142,7 +142,7 @@ The main entry point for the library.
 | `sendVideo({ to, media, text, mimetype?, gifPlayback? })` | Sends a video; `gifPlayback: true` plays it as a GIF. |
 | `sendAudio({ to, media, ptt?, mimetype? })` | Sends audio. Set `ptt: true` (or `voiceNote: true`) for a voice note. |
 | `sendDocument({ to, media, fileName, mimetype?, text? })` | Sends a file/document under its real name (`filename` still works). |
-| `sendSticker({ to, sticker, audio? })` | Sends a sticker: a WebP Buffer, URL or path (`media` makes one from an image/video). `audio` adds sound (**experimental**, see *Stickers with sound*). |
+| `sendSticker({ to, sticker, audio? })` | Sends a sticker: a WebP Buffer, URL or path (`media` makes one from an image/video). `audio` adds sound (see *Stickers with sound*). |
 | `getProfileInfo(jid)` | Get status and profile picture of a user. |
 | `getGroupInfo(jid)` | Get group metadata (participants, description, etc.). Cached, see *Groups* below. |
 | `getGroups()` | Every group the bot is in. |
@@ -272,7 +272,7 @@ The raw Baileys content is `audioStickerMessage: { message: { stickerMessage: { 
 client.soundStickers.remember(storedMsg.key.id, storedMsg.message.stickerMessage); // with its audioMessage
 ```
 
-**Sending (experimental).** `audio` on `sendSticker` / `replyWithSticker` takes an audio or video file (Buffer, URL or path), or `true` to use the sound of `media`:
+**Sending.** `audio` on `sendSticker` / `replyWithSticker` takes an audio or video file (Buffer, URL or path), or `true` to use the sound of `media`:
 
 ```ts
 await client.sendSticker({ to, media: "./cat.mp4", audio: true }); // animated sticker + its own sound
@@ -283,7 +283,7 @@ The sound is converted with ffmpeg (needs libopus; `-vn -map 0:a:0`, so cover ar
 
 Baileys sets the stanza's `mediatype` from the message it is given, so the message is relayed with a top-level sticker (`<enc mediatype="sticker">`, type `media`, as WhatsApp sends it) and wrapped into `audioStickerMessage` only for encryption: by a `patchMessageBeforeSending` hook that whatsauto.js installs on its socket (`makeAudioStickerPatch()`), and, for retries that Baileys resends without that hook, by keeping it as `toAudioStickerRelayContent()`. Forwards go through the same hook.
 
-This is still **experimental**: it matches what working clients report, but hasn't been tested by us against real devices, so WhatsApp may show a plain sticker or play no sound. When the audio can't be made, the usual `failMsg` / `mediaErrors` handling applies.
+Verified on real devices since 2.6.1: stickers sent this way play their sound on Android and iPhone, and replies to stickers with sound (within the 24 h cache window) keep the sound. When the audio can't be made, the usual `failMsg` / `mediaErrors` handling applies.
 
 ### Phone Numbers & JIDs
 `phoneToJid` converts a phone number into a WhatsApp JID. Device suffixes (`:12`) are stripped; `@lid` (linked-identity) ids, group ids (including old dashed ids), `@newsletter`, broadcast and other server JIDs (e.g. `@hosted`, `@bot`) keep their server:

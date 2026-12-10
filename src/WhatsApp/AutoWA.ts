@@ -1436,7 +1436,7 @@ export class AutoWA {
   }
 
   /**
-   * **Experimental.** Upload a WebP sticker and an Ogg/Opus audio and relay them as one sticker
+   * Upload a WebP sticker and an Ogg/Opus audio and relay them as one sticker
    * with sound. Baileys 7.2.0 cannot build it, so the message is built here, in the shape WhatsApp
    * uses: `audioStickerMessage` -> `stickerMessage` (`isAnimated` from the WebP, `stickerSentTs`)
    * -> `audioMessage` (`audio/ogg; codecs=opus`, whole `seconds` >= 1, no `ptt`,

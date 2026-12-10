@@ -78,11 +78,10 @@ export interface IWAutoSendSticker extends IWAutoSendMessage {
   /** MIME type of `sticker`. Default `image/webp`. */
   mimetype?: string;
   /**
-   * **Experimental.** Send a sticker with sound: the audio of an audio or video file (Buffer,
+   * Send a sticker with sound: the audio of an audio or video file (Buffer,
    * http(s) URL or local path), or `true` to take it from `media`. It is converted to Ogg/Opus
-   * with ffmpeg and cut to `audioMaxSeconds`; a sound over 1 MB is refused. Sent in the shape
-   * working clients report, but not tested by whatsauto.js on real devices: WhatsApp may show it
-   * as a plain sticker.
+   * with ffmpeg and cut to `audioMaxSeconds`; a sound over 1 MB is refused. Plays on Android
+   * and iPhone (verified since 2.6.1).
    */
   audio?: Buffer | string | true;
   /** Longest audio kept for `audio`, in seconds. Default and maximum 10. */
