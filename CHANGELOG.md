@@ -168,7 +168,7 @@
 - change: `buildAudioStickerMessage()` returns the unwrapped form `{ stickerMessage: { ..., audioMessage }, messageContextInfo }` (it returned the `audioStickerMessage` wrapper) and sets `stickerSentTs`; `buildAudioStickerContent()` still returns the wrapper
 - feat: exported `wrapAudioSticker`, `makeAudioStickerPatch`, `toAudioStickerRelayContent`, `streamingSidecar`, `encryptMedia`, `audioStreamingSidecar`, `isAnimatedWebp`, `SoundStickerCache`, `STICKER_AUDIO_MAX_BYTES`
 
-### Unreleased
+### v2.7.0
 
 - docs: stickers with sound are no longer marked experimental: sending, replies and receiving were verified on Android and iPhone with 2.6.1
 - feat: video notes (round "instant videos", `ptvMessage`) are media: `hasMedia`, `mediaType` / `mediaInfo.type` `"video"`, the caption as `text`, `downloadMedia()` gives the MP4 (`video/mp4` when no MIME type is sent), `toSticker()`; also inside ephemeral / view once messages and in `quotedMessage`
