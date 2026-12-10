@@ -159,7 +159,7 @@
 - feat: exported helpers `unwrapAudioSticker`, `getStickerAudio`, `getStickerAudioMessage`, `buildAudioStickerContent`, `buildAudioStickerMessage`, `STICKER_AUDIO_MIMETYPE`, `STICKER_AUDIO_MAX_SECONDS`
 - chore: Baileys 7.2.0, pinned with `~`. No public API was removed. The protobuf types now come from `protococktail` (still reachable as `proto` from Baileys); `sharp` is no longer installed by Baileys, so install it yourself if you rely on Baileys image thumbnails. Message secrets are kept by Baileys itself, uploads that stall for 60 s move to the next host (`mediaUploadTimeoutMs`), and profile picture updates report the contact or group whose picture changed
 
-### Unreleased
+### v2.6.1
 
 - fix: a reply to a sticker with sound now has its sound: WhatsApp quotes only the sticker, so each session remembers the sound of the stickers with sound it receives or sends (`client.soundStickers`, a `SoundStickerCache`: in memory, 1000 entries, 24 h, by message id and by the sticker's `fileSha256`) and adds it back to `quotedMessage` (`stickerAudio`, `downloadStickerAudio()`, `forward()`). Stickers not seen by the running process within 24 h stay without sound; `soundStickers.remember(id, stickerMessage)` seeds it
 - fix: sending stickers with sound: the stanza now says `<enc mediatype="sticker">` / type `media` (it had no mediatype and type `text`): the message is relayed with a top-level `stickerMessage` and wrapped into `audioStickerMessage` by a `patchMessageBeforeSending` hook on the socket (also for forwards and the copy for your own devices) and, for Baileys' per-device retries, which skip that hook, by the stored message itself
