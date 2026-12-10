@@ -252,7 +252,7 @@ client.on("message", async (msg) => {
 
 ### Stickers with sound
 
-WhatsApp's stickers with sound arrive as a normal sticker: `hasMedia` is `true`, `mediaInfo.type` is `"sticker"` (`mediaType` is `"image"`, as for every sticker) and `downloadMedia()` gives the WebP. The sound is described by `stickerAudio` and downloaded with `downloadStickerAudio()`. A quoted sticker with sound (`msg.quotedMessage`) works the same way, and `msg.forward()` forwards it with its sound.
+WhatsApp's stickers with sound arrive as a normal sticker: `hasMedia` is `true`, `mediaInfo.type` is `"sticker"` (`mediaType` is `"image"`, as for every sticker) and `downloadMedia()` gives the WebP. The sound is described by `stickerAudio` and downloaded with `downloadStickerAudio()`. A quoted sticker with sound (`msg.quotedMessage`) works the same way (see *Replies* below), and `msg.forward()` forwards it with its sound.
 
 ```ts
 client.on("message", async (msg) => {
@@ -264,7 +264,13 @@ client.on("message", async (msg) => {
 });
 ```
 
-The raw Baileys content is `audioStickerMessage: { message: { stickerMessage: { ..., audioMessage } } }`. Its live shape hasn't been confirmed, so the sound is also accepted next to the sticker inside the wrapper, or on a `stickerMessage` without the wrapper. `msg.message` is rewritten to `{ stickerMessage: { ..., audioMessage } }`; `getStickerAudio()`, `getStickerAudioMessage()` and `unwrapAudioSticker()` do the same for raw messages.
+The raw Baileys content is `audioStickerMessage: { message: { stickerMessage: { ..., audioMessage } } }` (field 134, confirmed by wire dumps). The sound is also accepted next to the sticker inside the wrapper, or on a `stickerMessage` without the wrapper. `msg.message` is rewritten to `{ stickerMessage: { ..., audioMessage } }`; `getStickerAudio()`, `getStickerAudioMessage()` and `unwrapAudioSticker()` do the same for raw messages.
+
+**Replies.** When someone replies to a sticker with sound, WhatsApp quotes only the sticker (a `stickerMessage` without its `audioMessage`). Each session therefore remembers the sound of every sticker with sound it sees, received or sent (`client.soundStickers`: in memory, 1000 entries, 24 h, by message id and by the sticker's `fileSha256`), and gives it back to `quotedMessage` (`stickerAudio`, `downloadStickerAudio()`, `forward()`). Only stickers this process saw within those 24 h are known: after a restart, or for a sticker sent before the bot was running, `quotedMessage.stickerAudio` stays `null`. Seed it yourself from your own message store if you keep one:
+
+```ts
+client.soundStickers.remember(storedMsg.key.id, storedMsg.message.stickerMessage); // with its audioMessage
+```
 
 **Sending (experimental).** `audio` on `sendSticker` / `replyWithSticker` takes an audio or video file (Buffer, URL or path), or `true` to use the sound of `media`:
 
@@ -273,7 +279,11 @@ await client.sendSticker({ to, media: "./cat.mp4", audio: true }); // animated s
 await client.sendSticker({ to, sticker: webpBuffer, audio: "./meow.mp3", audioMaxSeconds: 5 });
 ```
 
-The sound is converted to mono Ogg/Opus with ffmpeg (needs libopus) and cut to `audioMaxSeconds` (default 10: WhatsApp publishes no limit for sounds, 10 s is its animated sticker limit). Sticker and sound are uploaded separately and relayed as one `audioStickerMessage`, since Baileys can't build it. This follows the protocol definition and **has not been verified on real devices**: WhatsApp may reject it, show a plain sticker or play no sound. When the audio can't be made, the usual `failMsg` / `mediaErrors` handling applies.
+The sound is converted with ffmpeg (needs libopus; `-vn -map 0:a:0`, so cover art and video streams are ignored) to mono 48 kHz Ogg/Opus at 64 kb/s, and cut to `audioMaxSeconds` (default and maximum 10). A sound over 1 MB is refused. Sticker and sound are uploaded separately and sent in the shape reported by people with working sends: `audioStickerMessage` -> `stickerMessage` (`isAnimated` read from the WebP, `stickerSentTs`) -> `audioMessage` with mimetype exactly `audio/ogg; codecs=opus`, whole `seconds` (at least 1), no `ptt`, and a `streamingSidecar` (Baileys doesn't compute it; whatsauto.js does, see `streamingSidecar()`). No sound tag is added to the WebP's EXIF.
+
+Baileys sets the stanza's `mediatype` from the message it is given, so the message is relayed with a top-level sticker (`<enc mediatype="sticker">`, type `media`, as WhatsApp sends it) and wrapped into `audioStickerMessage` only for encryption: by a `patchMessageBeforeSending` hook that whatsauto.js installs on its socket (`makeAudioStickerPatch()`), and, for retries that Baileys resends without that hook, by keeping it as `toAudioStickerRelayContent()`. Forwards go through the same hook.
+
+This is still **experimental**: it matches what working clients report, but hasn't been tested by us against real devices, so WhatsApp may show a plain sticker or play no sound. When the audio can't be made, the usual `failMsg` / `mediaErrors` handling applies.
 
 ### Phone Numbers & JIDs
 `phoneToJid` converts a phone number into a WhatsApp JID. Device suffixes (`:12`) are stripped; `@lid` (linked-identity) ids, group ids (including old dashed ids), `@newsletter`, broadcast and other server JIDs (e.g. `@hosted`, `@bot`) keep their server:

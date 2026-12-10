@@ -2,10 +2,11 @@ import { test, describe, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { proto, getAudioDuration } from "@whiskeysockets/baileys";
+import { proto, getAudioDuration, getMediaKeys, encryptedStream, normalizeMessageContent } from "@whiskeysockets/baileys";
 import {
   AutoWA,
   AutoWAError,
@@ -16,6 +17,14 @@ import {
   getStickerAudio,
   getStickerAudioMessage,
   unwrapAudioSticker,
+  wrapAudioSticker,
+  makeAudioStickerPatch,
+  toAudioStickerRelayContent,
+  streamingSidecar,
+  encryptMedia,
+  audioStreamingSidecar,
+  isAnimatedWebp,
+  SoundStickerCache,
   STICKER_AUDIO_MIMETYPE,
 } from "../dist/index.js";
 import { makeStickerAudioBuffer } from "../dist/Utils/make-stiker.js";
@@ -59,7 +68,8 @@ function fakeSock() {
       return opts.messageId;
     },
     waUploadToServer: async (path, { mediaType }) => {
-      calls.upload.push({ mediaType, size: readFileSync(path).length });
+      const data = readFileSync(path);
+      calls.upload.push({ mediaType, size: data.length, data });
       return { mediaUrl: `https://mmg.whatsapp.net/${mediaType}`, directPath: `/v/t62/${mediaType}-${calls.upload.length}` };
     },
     sendPresenceUpdate: async () => {},
@@ -79,16 +89,24 @@ async function client(options = {}) {
   return { c, sock };
 }
 
-async function receive(message) {
-  const { c, sock } = await client();
+/** Deliver `message` to an existing client; resolves to the parsed message. */
+async function deliver(c, sock, message, id = `i${++n}`) {
   const got = [];
-  c.on("message", (m) => got.push(m));
+  const listener = (m) => got.push(m);
+  c.on("message", listener);
   sock.ev.emit("messages.upsert", {
     type: "notify",
-    messages: [{ key: { remoteJid: JID, fromMe: false, id: `i${++n}` }, message }],
+    messages: [{ key: { remoteJid: JID, fromMe: false, id }, message }],
   });
   await new Promise((r) => setImmediate(r));
-  return { m: got[0], c, sock };
+  c.off("message", listener);
+  return got.at(-1);
+}
+
+async function receive(message) {
+  const { c, sock } = await client();
+  const m = await deliver(c, sock, message);
+  return { m, c, sock };
 }
 
 const STICKER = {
@@ -230,11 +248,14 @@ describe("audio stickers: incoming", () => {
     assert.deepEqual(q.stickerAudio, EXPECTED_AUDIO);
   });
 
-  test("forward keeps the audioStickerMessage wrapper", async () => {
+  test("forward sends the unwrapped sticker (mediatype sticker), the socket hook wraps it", async () => {
     const { m, sock } = await receive(nested);
     await m.forward(TO);
-    const content = sock.calls.sendMessage.at(-1)[1];
-    assert.ok(content.forward.message.audioStickerMessage);
+    const forwarded = sock.calls.sendMessage.at(-1)[1].forward.message;
+    assert.equal(forwarded.audioStickerMessage, undefined);
+    assert.equal(forwarded.stickerMessage.audioMessage.directPath, "/v/t62/audio");
+    const wire = await makeAudioStickerPatch()(forwarded, [JID]);
+    assert.equal(wire.audioStickerMessage.message.stickerMessage.audioMessage.directPath, "/v/t62/audio");
   });
 });
 
@@ -268,13 +289,16 @@ describe("audio stickers: sending (experimental)", () => {
     assert.equal(msg.key.id, "ABC");
     assert.equal(msg.key.remoteJid, JID);
     assert.equal(msg.key.fromMe, true);
-    const sticker = msg.message.audioStickerMessage.message.stickerMessage;
+    // unwrapped form: the hook / toAudioStickerRelayContent wraps it for the wire
+    assert.equal(msg.message.audioStickerMessage, null);
+    const sticker = msg.message.stickerMessage;
+    assert.equal(typeof sticker.stickerSentTs, "number");
     assert.equal(sticker.contextInfo.stanzaId, "Q1");
     assert.equal(sticker.contextInfo.quotedMessage.conversation, "hey");
     assert.deepEqual(sticker.contextInfo.mentionedJid, [JID]);
     assert.equal(sticker.audioMessage.directPath, "/v/t62/audio");
     assert.equal(msg.message.messageContextInfo.messageSecret.length, 32);
-    assert.ok(!msg.message.stickerMessage);
+    assert.ok(wrapAudioSticker(msg.message).audioStickerMessage.message.stickerMessage.audioMessage);
     // encodable
     assert.ok(proto.Message.encode(msg.message).finish().length > 0);
   });
@@ -334,8 +358,57 @@ describe("audio stickers: sending (experimental)", () => {
     assert.equal(sticker.contextInfo.stanzaId, "Q9");
     assert.equal(message.messageContextInfo.messageSecret.length, 32);
     assert.equal(c.health().sent, 1);
-    // kept for retries
-    assert.ok(await c.sentMessages.get({ id: sent.key.id }));
+
+    // relayed so that Baileys' getMediaType sees a sticker while the wrapper is encoded
+    assert.ok(message.stickerMessage, "stickerMessage visible to getMediaType");
+    assert.equal(Object.hasOwn(message, "stickerMessage"), false);
+    assert.equal(normalizeMessageContent(message), message);
+    const wire = proto.Message.decode(proto.Message.encode(message).finish());
+    assert.equal(wire.stickerMessage, null);
+    assert.ok(wire.audioStickerMessage.message.stickerMessage.audioMessage);
+    // the socket hook leaves it alone
+    assert.equal(await makeAudioStickerPatch()(message, [JID]), message);
+
+    // the audio part as WhatsApp wants it
+    const audio = sticker.audioMessage;
+    assert.equal(audio.mimetype, "audio/ogg; codecs=opus");
+    assert.ok(Number.isInteger(audio.seconds) && audio.seconds >= 1, `seconds ${audio.seconds}`);
+    assert.ok(!audio.ptt);
+    assert.equal(Object.hasOwn(audio, "ptt"), false);
+    assert.equal(sticker.isAnimated, false);
+    assert.ok(Math.abs(Number(sticker.stickerSentTs) - Date.now()) < 60_000);
+
+    // streamingSidecar matches the uploaded encrypted audio
+    const uploaded = sock.calls.upload.find((u) => u.mediaType === "audio").data;
+    assert.deepEqual(createHash("sha256").update(uploaded).digest(), Buffer.from(audio.fileEncSha256));
+    const { iv, macKey } = await getMediaKeys(audio.mediaKey, "audio");
+    assert.ok(audio.streamingSidecar?.length);
+    assert.equal(audio.streamingSidecar.length, Math.ceil(uploaded.length / 65536) * 10);
+    assert.deepEqual(Buffer.from(audio.streamingSidecar), streamingSidecar(macKey, iv, uploaded));
+
+    // the returned message is the plain (unwrapped) form
+    assert.ok(sent.message.stickerMessage.audioMessage);
+    // kept for retries in the wire form
+    const kept = await c.sentMessages.get({ id: sent.key.id });
+    assert.ok(kept.audioStickerMessage);
+    assert.ok(kept.stickerMessage);
+
+    // a reply that quotes only the sticker gets its sound back (by id)
+    const visual = { ...sent.message.stickerMessage, audioMessage: undefined };
+    const reply = await deliver(c, sock, {
+      extendedTextMessage: { text: "lol", contextInfo: { stanzaId: sent.key.id, participant: ME, quotedMessage: { stickerMessage: visual } } },
+    });
+    assert.equal(reply.quotedMessage.stickerAudio.mimetype, "audio/ogg; codecs=opus");
+  });
+
+  test("sendSticker({ audio }): an animated WebP is sent with isAnimated, audioMaxSeconds is capped at 10", { skip: noFfmpeg }, async () => {
+    const { c, sock } = await client();
+    const animated = Buffer.concat([Buffer.from("RIFF"), Buffer.from([0x24, 0, 0, 0]), Buffer.from("WEBPVP8X"), Buffer.from([10, 0, 0, 0, 0x12]), Buffer.alloc(32)]);
+    assert.equal(isAnimatedWebp(animated), true);
+    await c.sendSticker({ to: TO, sticker: animated, audio: makeWav(12), audioMaxSeconds: 60 });
+    const sticker = sock.calls.relayMessage[0][1].stickerMessage;
+    assert.equal(sticker.isAnimated, true);
+    assert.ok(sticker.audioMessage.seconds <= 10, `seconds ${sticker.audioMessage.seconds}`);
   });
 
   test("sendSticker({ audio: true }) takes the sound from `media`", { skip: noFfmpeg }, async () => {
@@ -374,5 +447,228 @@ describe("audio stickers: sending (experimental)", () => {
     await c.sendSticker({ to: TO, sticker: WEBP });
     assert.deepEqual(sock.calls.sendMessage.at(-1)[1], { sticker: WEBP, mentions: undefined });
     assert.equal(sock.calls.relayMessage.length, 0);
+  });
+});
+
+// Reference vectors of whatsmeow's TestCalculateStreamingSidecarReferenceVectors
+const sha256 = (b) => createHash("sha256").update(b).digest();
+const SIDE_MAC_KEY = sha256("mac");
+const SIDE_IV = sha256("iv").subarray(0, 16);
+function sideBlob(size) {
+  const parts = [];
+  for (let i = 0, len = 0; len < size; i++, len += 32) {
+    const b = Buffer.alloc(4);
+    b.writeUInt32BE(i);
+    parts.push(sha256(b));
+  }
+  return Buffer.concat(parts).subarray(0, size);
+}
+const SIDE_VECTORS = {
+  26: "6d7bda0ec448b55517af16edce74a1ce2622759d089be6fda84bfc1b41de739d",
+  65526: "143d9765e3eb1bc9fcb8f2ee5ffc1bc6b09c738b0801956501ed309d832caa1e",
+  65536: "293d7606ea1cb4d108c0afb74754c2e1e418ab4a3dea623b374535c43fb68e09",
+  65542: "e75f8e6867aadf2833eedb6ba6bca59f2af49c8db69957ccbb1a0f78bb117b58",
+  131072: "0a7926741a8f1eb305d587ed128ffe07f138bed0e26bb999b40b006a8076c1ed",
+  200010: "e5376c5cd504bdad62028bb5e61a2e5602cc3c3f6a2fd77f23ee6622b7337fc2",
+};
+
+describe("audio stickers: streamingSidecar", () => {
+  for (const [size, expected] of Object.entries(SIDE_VECTORS)) {
+    test(`reference vector, ${size} bytes`, () => {
+      const sidecar = streamingSidecar(SIDE_MAC_KEY, SIDE_IV, sideBlob(Number(size)));
+      assert.equal(sidecar.length, Math.ceil(Number(size) / 65536) * 10);
+      assert.equal(sha256(sidecar).toString("hex"), expected);
+    });
+  }
+
+  test("encryptMedia reproduces Baileys' upload; audioStreamingSidecar checks fileEncSha256", async () => {
+    const plain = Buffer.concat([Buffer.from("OggS"), sideBlob(70000)]);
+    const enc = await encryptedStream(plain, "audio");
+    try {
+      const uploaded = readFileSync(enc.encFilePath);
+      const mine = await encryptMedia(plain, enc.mediaKey, "audio");
+      assert.deepEqual(mine.blob, uploaded);
+      assert.deepEqual(mine.fileEncSha256, Buffer.from(enc.fileEncSha256));
+
+      const sidecar = await audioStreamingSidecar(plain, { mediaKey: enc.mediaKey, fileEncSha256: enc.fileEncSha256 });
+      assert.deepEqual(sidecar, streamingSidecar(mine.macKey, mine.iv, uploaded));
+      assert.equal(sidecar.length, 20);
+
+      // other bytes than the upload, wrong hash, missing key: no sidecar
+      assert.equal(await audioStreamingSidecar(Buffer.concat([plain, Buffer.from("x")]), { mediaKey: enc.mediaKey, fileEncSha256: enc.fileEncSha256 }), null);
+      assert.equal(await audioStreamingSidecar(plain, { mediaKey: enc.mediaKey, fileEncSha256: Buffer.alloc(32) }), null);
+      assert.equal(await audioStreamingSidecar(plain, { fileEncSha256: enc.fileEncSha256 }), null);
+    } finally {
+      rmSync(enc.encFilePath, { force: true });
+    }
+  });
+
+  test("isAnimatedWebp", () => {
+    assert.equal(isAnimatedWebp(WEBP), false);
+    const vp8x = (flags) => Buffer.concat([Buffer.from("RIFF"), Buffer.alloc(4), Buffer.from("WEBPVP8X"), Buffer.from([10, 0, 0, 0, flags]), Buffer.alloc(16)]);
+    assert.equal(isAnimatedWebp(vp8x(0x02)), true);
+    assert.equal(isAnimatedWebp(vp8x(0x08)), false); // EXIF only
+    assert.equal(isAnimatedWebp(Buffer.from("nope")), false);
+  });
+});
+
+describe("audio stickers: wire form (patchMessageBeforeSending)", () => {
+  const secret = { messageSecret: Buffer.alloc(32, 3) };
+  const unwrapped = () => ({ stickerMessage: { ...STICKER, audioMessage: AUDIO }, messageContextInfo: secret });
+
+  test("wrapAudioSticker: only unwrapped stickers with sound", () => {
+    const wrapped = wrapAudioSticker(unwrapped());
+    assert.deepEqual(Object.keys(wrapped).sort(), ["audioStickerMessage", "messageContextInfo"]);
+    assert.equal(wrapped.audioStickerMessage.message.stickerMessage.audioMessage, AUDIO);
+    assert.equal(wrapped.messageContextInfo, secret);
+
+    for (const content of [{ stickerMessage: STICKER }, { audioMessage: AUDIO }, { conversation: "x" }, nested, siblings]) {
+      assert.equal(wrapAudioSticker(content), content);
+    }
+    assert.equal(wrapAudioSticker(null), null);
+  });
+
+  test("hook: wraps sound stickers, leaves others and wrapped ones untouched", async () => {
+    const hook = makeAudioStickerPatch();
+    const out = await hook(unwrapped(), [JID]);
+    assert.ok(out.audioStickerMessage.message.stickerMessage.audioMessage);
+    assert.equal(out.stickerMessage, undefined);
+
+    for (const content of [{ stickerMessage: STICKER }, { conversation: "hi" }, nested, { imageMessage: { url: "x" } }]) {
+      assert.equal(await hook(content, [JID]), content);
+    }
+    // a decoded protobuf (fields own, defaults on the prototype)
+    const decoded = proto.Message.decode(proto.Message.encode(proto.Message.fromObject(unwrapped())).finish());
+    const wire = proto.Message.decode(proto.Message.encode(await hook(decoded)).finish());
+    assert.ok(wire.audioStickerMessage.message.stickerMessage.audioMessage);
+    assert.equal(wire.stickerMessage, null);
+    assert.deepEqual(Buffer.from(wire.messageContextInfo.messageSecret), secret.messageSecret);
+  });
+
+  test("hook: the copy for own devices (deviceSentMessage) is wrapped too", async () => {
+    const dsm = { deviceSentMessage: { destinationJid: JID, message: unwrapped() }, messageContextInfo: secret };
+    const out = await makeAudioStickerPatch()(dsm, [ME]);
+    assert.equal(out.deviceSentMessage.destinationJid, JID);
+    assert.ok(out.deviceSentMessage.message.audioStickerMessage.message.stickerMessage.audioMessage);
+  });
+
+  test("hook: array-per-recipient form (both shapes) and a chained inner hook", async () => {
+    const inner = async (msg, jids) => [
+      { recipientJid: jids[0], ...msg },
+      { recipientJid: jids[1], message: msg },
+      { recipientJid: jids[2], conversation: "other" },
+    ];
+    const out = await makeAudioStickerPatch(inner)(unwrapped(), ["a@s.whatsapp.net", "b@s.whatsapp.net", "c@s.whatsapp.net"]);
+    assert.equal(out[0].recipientJid, "a@s.whatsapp.net");
+    assert.ok(out[0].audioStickerMessage.message.stickerMessage.audioMessage);
+    assert.equal(out[0].stickerMessage, undefined);
+    assert.equal(out[1].recipientJid, "b@s.whatsapp.net");
+    assert.ok(out[1].message.audioStickerMessage.message.stickerMessage.audioMessage);
+    assert.deepEqual(out[2], { recipientJid: "c@s.whatsapp.net", conversation: "other" });
+
+    // a single-message inner hook
+    const single = await makeAudioStickerPatch((m) => ({ ...m, extra: true }))(unwrapped(), [JID]);
+    assert.equal(single.extra, true);
+    assert.ok(single.audioStickerMessage);
+  });
+
+  test("toAudioStickerRelayContent: getMediaType sees a sticker, protobuf encodes the wrapper", () => {
+    for (const source of [unwrapped(), { ...nested, messageContextInfo: secret }]) {
+      const relay = toAudioStickerRelayContent(source);
+      // what Baileys reads to set <enc mediatype> and the stanza type
+      assert.ok(relay.stickerMessage.audioMessage);
+      assert.equal(normalizeMessageContent(relay), relay);
+      // what it encrypts
+      assert.equal(Object.hasOwn(relay, "stickerMessage"), false);
+      const bytes = proto.Message.encode(relay).finish();
+      const expected = proto.Message.encode(wrapAudioSticker(unwrapped())).finish();
+      assert.deepEqual(Buffer.from(bytes), Buffer.from(expected));
+      // idempotent, and parsed back as a sticker with sound
+      assert.equal(toAudioStickerRelayContent(relay), relay);
+      assert.equal(getStickerAudioMessage(relay).directPath, "/v/t62/audio");
+    }
+    const plain = { stickerMessage: STICKER };
+    assert.equal(toAudioStickerRelayContent(plain), plain);
+    assert.equal(toAudioStickerRelayContent(undefined), undefined);
+  });
+});
+
+describe("audio stickers: quoted (sound cache)", () => {
+  const SHA = Buffer.alloc(32, 5);
+  const soundSticker = { ...STICKER, fileSha256: SHA, audioMessage: AUDIO };
+  const visual = { ...STICKER, fileSha256: SHA };
+  const replyTo = (stanzaId, sticker = visual) => ({
+    extendedTextMessage: { text: "haha", contextInfo: { stanzaId, participant: JID, quotedMessage: { stickerMessage: sticker } } },
+  });
+
+  test("SoundStickerCache: by id, by fileSha256, ids with another sticker ignored", () => {
+    const cache = new SoundStickerCache();
+    cache.remember("S1", { ...soundSticker, audioMessage: { ...AUDIO, contextInfo: { stanzaId: "x" } } });
+    assert.equal(cache.lookup("S1", null).directPath, "/v/t62/audio");
+    assert.equal(cache.lookup("S1", null).contextInfo, undefined);
+    assert.equal(cache.lookup("other", SHA).directPath, "/v/t62/audio");
+    assert.equal(cache.lookup(null, SHA.toString("base64")).directPath, "/v/t62/audio");
+    assert.equal(cache.lookup("S1", Buffer.alloc(32, 6)), null);
+    assert.equal(cache.lookup("nope", Buffer.alloc(32, 6)), null);
+    // no sound: not kept
+    cache.remember("S2", visual);
+    assert.equal(cache.lookup("S2", null), null);
+    assert.equal(cache.size, 2);
+  });
+
+  test("SoundStickerCache: expiry and eviction of the oldest", () => {
+    const cache = new SoundStickerCache(2, 1000);
+    cache.remember("old", { ...soundSticker, fileSha256: Buffer.alloc(32, 1) }, Date.now() - 2000);
+    assert.equal(cache.lookup("old", null), null);
+    assert.equal(cache.lookup(null, Buffer.alloc(32, 1)), null);
+
+    const c2 = new SoundStickerCache(2);
+    for (const i of [1, 2, 3]) c2.remember(`id${i}`, { ...soundSticker, fileSha256: Buffer.alloc(32, i) });
+    assert.equal(c2.lookup("id1", null), null);
+    assert.equal(c2.lookup(null, Buffer.alloc(32, 1)), null);
+    assert.ok(c2.lookup("id2", null));
+    assert.ok(c2.lookup(null, Buffer.alloc(32, 3)));
+    assert.equal(c2.size, 4);
+  });
+
+  test("a reply to a seen sound sticker gets its sound back (by stanzaId, then fileSha256)", async () => {
+    const { c, sock } = await client();
+    const first = await deliver(c, sock, { audioStickerMessage: { message: { stickerMessage: soundSticker } } }, "S1");
+    assert.ok(first.stickerAudio);
+
+    const byId = await deliver(c, sock, replyTo("S1", { ...STICKER })); // no fileSha256 in the quote
+    assert.deepEqual(byId.quotedMessage.stickerAudio, EXPECTED_AUDIO);
+    assert.equal(byId.quotedMessage.message.stickerMessage.audioMessage.directPath, "/v/t62/audio");
+
+    const bySha = await deliver(c, sock, replyTo("unknown-id"));
+    assert.deepEqual(bySha.quotedMessage.stickerAudio, EXPECTED_AUDIO);
+    assert.equal(typeof bySha.quotedMessage.downloadStickerAudio, "function");
+
+    // forwarding the quoted sticker carries its sound
+    await bySha.quotedMessage.forward(TO);
+    assert.ok(sock.calls.sendMessage.at(-1)[1].forward.message.stickerMessage.audioMessage);
+
+    // unknown sticker: stays a plain sticker
+    const unknown = await deliver(c, sock, replyTo("S9", { ...STICKER, fileSha256: Buffer.alloc(32, 8) }));
+    assert.equal(unknown.quotedMessage.stickerAudio, null);
+    assert.equal(unknown.quotedMessage.mediaInfo.type, "sticker");
+  });
+
+  test("a quoted sound sticker that still carries its sound is remembered too; sessions don't share", async () => {
+    const { c, sock } = await client();
+    await deliver(c, sock, replyTo("Q7", soundSticker));
+    const later = await deliver(c, sock, replyTo("Q7"));
+    assert.ok(later.quotedMessage.stickerAudio);
+
+    const other = await client();
+    const elsewhere = await deliver(other.c, other.sock, replyTo("Q7"));
+    assert.equal(elsewhere.quotedMessage.stickerAudio, null);
+  });
+
+  test("soundStickers.remember seeds the cache", async () => {
+    const { c, sock } = await client();
+    c.soundStickers.remember("SEED", soundSticker);
+    const m = await deliver(c, sock, replyTo("SEED"));
+    assert.ok(m.quotedMessage.stickerAudio);
   });
 });

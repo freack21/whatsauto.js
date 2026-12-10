@@ -10,6 +10,7 @@ import makeWASocket, {
   Browsers,
   fetchLatestBaileysVersion,
   fetchLatestWaWebVersion,
+  getAudioDuration,
   WAMessage,
   WAVersion,
   proto,
@@ -58,15 +59,21 @@ import AutoWAEvent from "./AutoWAEvent.js";
 import { GroupManager } from "./Groups.js";
 import mime from "mime";
 import Logger from "../Logger/index.js";
-import { makeStickerAudioBuffer, makeWebpBuffer } from "../Utils/make-stiker.js";
+import { loadMedia, makeStickerAudioBuffer, makeWebpBuffer } from "../Utils/make-stiker.js";
 import {
+  audioStreamingSidecar,
   buildAudioStickerMessage,
   getStickerAudio,
   getStickerAudioMessage,
+  isAnimatedWebp,
+  makeAudioStickerPatch,
+  STICKER_AUDIO_MAX_BYTES,
   STICKER_AUDIO_MAX_SECONDS,
   STICKER_AUDIO_MIMETYPE,
+  toAudioStickerRelayContent,
   unwrapAudioSticker,
 } from "../Utils/audio-sticker.js";
+import { SoundStickerCache } from "../Utils/sound-sticker-cache.js";
 import { sessions } from "./index.js";
 import pino from "pino";
 import qrcode from "qrcode-terminal";
@@ -115,6 +122,12 @@ export class AutoWA {
   private receiverCache: Map<string, number> = new Map();
   /** Recently sent messages, answered to `getMessage` when a device asks for a message again. */
   private sentMessages = new SentMessages();
+  /**
+   * The sound of stickers with sound seen recently (received and sent), by message id and by the
+   * sticker's `fileSha256`: a reply quotes only the sticker, so `quotedMessage.stickerAudio` comes
+   * from here. In memory, 1000 entries, 24 h; `remember()` seeds it.
+   */
+  public readonly soundStickers = new SoundStickerCache();
   /** Where this session's credentials live (`options.authStore`, default `FileAuthStore`). */
   public readonly authStore: AuthStore;
   /** Connection state, also emitted as the `state` event. */
@@ -346,7 +359,10 @@ export class AutoWA {
         logger: this.options.logger?.child?.({ session: sessionId, module: "baileys" }, { level: "warn" }) ?? P,
         markOnlineOnConnect: false,
         browser,
-        getMessage: this.sentMessages.get,
+        // a retry to one device encodes this without patchMessageBeforeSending: keep the wire form
+        getMessage: async (key) => toAudioStickerRelayContent(await this.sentMessages.get(key)),
+        // stickers with sound are relayed unwrapped (mediatype "sticker") and wrapped on the wire
+        patchMessageBeforeSending: makeAudioStickerPatch(),
       });
       this.sock.ev.on("messages.upsert", ({ messages }) => {
         for (const msg of messages) this.sentMessages.remember(msg);
@@ -549,8 +565,6 @@ export class AutoWA {
 
   private handleIncomingMessage(raw: WAMessage, myJid: string) {
     let msg = raw as IWAutoMessage;
-    /** Parsed message -> the message to forward instead (an audio sticker keeps its wrapper). */
-    const forwardable = new Map<IWAutoMessage, WAMessage>();
 
     const isDeletedMsg =
       raw.message?.protocolMessage?.type! == proto.Message.ProtocolMessage.Type.REVOKE;
@@ -576,11 +590,10 @@ export class AutoWA {
         } as IWAutoMessage;
 
       // a sticker with sound reads as a normal sticker (its sound in stickerMessage.audioMessage);
-      // forwarding keeps the original wrapper
+      // forwarding sends this unwrapped form, wrapped again by the patchMessageBeforeSending hook
       const audioSticker = unwrapAudioSticker(msg.message);
-      if (audioSticker !== msg.message) {
-        forwardable.set((msg = { ...msg, message: audioSticker } as IWAutoMessage), raw);
-      }
+      if (audioSticker !== msg.message) msg = { ...msg, message: audioSticker } as IWAutoMessage;
+      if (msg.message?.stickerMessage?.audioMessage) this.soundStickers.remember(msg.key?.id, msg.message.stickerMessage);
 
       msg.sessionId = this.sessionId;
 
@@ -608,9 +621,15 @@ export class AutoWA {
       }
       if (quotedMessage?.message) {
         const audioSticker = unwrapAudioSticker(quotedMessage.message);
-        if (audioSticker !== quotedMessage.message) {
-          const original = quotedMessage;
-          forwardable.set((quotedMessage = { ...quotedMessage, message: audioSticker }), original);
+        if (audioSticker !== quotedMessage.message) quotedMessage = { ...quotedMessage, message: audioSticker };
+        // a reply quotes only the sticker of a sticker with sound: give it back its sound if seen
+        const sticker = quotedMessage.message?.stickerMessage;
+        if (sticker && !sticker.audioMessage) {
+          const audioMessage = this.soundStickers.lookup(msgContextInfo?.stanzaId, sticker.fileSha256);
+          if (audioMessage)
+            quotedMessage = { ...quotedMessage, message: { ...quotedMessage.message, stickerMessage: { ...sticker, audioMessage } } };
+        } else if (sticker?.audioMessage) {
+          this.soundStickers.remember(msgContextInfo?.stanzaId, sticker);
         }
       }
       msg.quotedMessage = quotedMessage;
@@ -748,7 +767,7 @@ export class AutoWA {
         return await this.sendReaction({ to: from, answering: msg, text: reaction });
       };
       msg.forward = async (to, opts) => {
-        return await this.forwardMessage({ to, msg: (forwardable.get(msg) ?? msg) as IWAutoMessage, ...opts });
+        return await this.forwardMessage({ to, msg, ...opts });
       };
     };
 
@@ -1355,12 +1374,22 @@ export class AutoWA {
 
     if (audio) {
       const audioSource = audio === true ? media : audio;
+      const maxSeconds = Math.min(audioMaxSeconds || STICKER_AUDIO_MAX_SECONDS, STICKER_AUDIO_MAX_SECONDS);
       const audioBuffer =
         typeof audioSource === "string" || Buffer.isBuffer(audioSource)
-          ? await makeStickerAudioBuffer(audioSource, { maxSeconds: audioMaxSeconds ?? STICKER_AUDIO_MAX_SECONDS })
+          ? await makeStickerAudioBuffer(audioSource, { maxSeconds })
           : null;
-      if (!audioBuffer) {
-        this.mediaFailure(new AutoWAError("Failed to create the sticker audio (is ffmpeg installed?)", "MEDIA_FETCH_FAILED"), "sticker audio");
+      // a ready WebP given as a URL / path is read here: isAnimated comes from its header
+      const stickerBuffer = Buffer.isBuffer(sticker) ? sticker : await loadMedia(sticker);
+      const problem = !audioBuffer
+        ? "Failed to create the sticker audio (is ffmpeg installed?)"
+        : audioBuffer.length > STICKER_AUDIO_MAX_BYTES
+          ? `The sticker audio is too large (${audioBuffer.length} bytes, max ${STICKER_AUDIO_MAX_BYTES})`
+          : !stickerBuffer
+            ? "Failed to read the sticker"
+            : null;
+      if (problem || !audioBuffer || !stickerBuffer) {
+        this.mediaFailure(new AutoWAError(problem!, "MEDIA_FETCH_FAILED"), "sticker audio");
         return await this.sendText({
           to: receiver,
           text: failMsg || "There is error while creating the sticker🥹",
@@ -1368,7 +1397,7 @@ export class AutoWA {
         });
       }
       try {
-        return await this.sendAudioSticker(receiver, sticker, audioBuffer, {
+        return await this.sendAudioSticker(receiver, stickerBuffer, audioBuffer, {
           mimetype,
           quoted: props.answering,
           mentions: props.mentions,
@@ -1408,35 +1437,44 @@ export class AutoWA {
 
   /**
    * **Experimental.** Upload a WebP sticker and an Ogg/Opus audio and relay them as one sticker
-   * with sound (`audioStickerMessage`). Baileys has no support for it, so the message is relayed
-   * by hand: Baileys sets no `mediatype` on the stanza for it, and whether WhatsApp accepts and
-   * renders it is unverified.
+   * with sound. Baileys 7.2.0 cannot build it, so the message is built here, in the shape WhatsApp
+   * uses: `audioStickerMessage` -> `stickerMessage` (`isAnimated` from the WebP, `stickerSentTs`)
+   * -> `audioMessage` (`audio/ogg; codecs=opus`, whole `seconds` >= 1, no `ptt`,
+   * `streamingSidecar`). It is relayed as `toAudioStickerRelayContent` so the stanza says
+   * `<enc mediatype="sticker">` / type `media` while the wrapper is what gets encrypted.
    */
   private sendAudioSticker(
     jid: string,
-    sticker: Buffer | string,
+    sticker: Buffer,
     audio: Buffer,
     { mimetype, quoted, mentions }: { mimetype?: string; quoted?: WAMessage; mentions?: string[] }
   ) {
     return this.enqueue(async () => {
       const upload = { upload: this.sock.waUploadToServer };
+      const duration = await getAudioDuration(audio).catch(() => undefined);
+      const seconds = Math.max(1, Math.round(Number(duration) || 0));
       const [{ stickerMessage }, { audioMessage }] = await Promise.all([
-        prepareWAMessageMedia(
-          { sticker: typeof sticker === "string" ? { url: sticker } : sticker, ...(mimetype ? { mimetype } : {}) },
-          upload
-        ),
-        prepareWAMessageMedia({ audio, mimetype: STICKER_AUDIO_MIMETYPE }, upload),
+        prepareWAMessageMedia({ sticker, ...(mimetype ? { mimetype } : {}) }, upload),
+        prepareWAMessageMedia({ audio, mimetype: STICKER_AUDIO_MIMETYPE, seconds }, upload),
       ]);
+      const audioPart: proto.Message.IAudioMessage = { ...audioMessage!, mimetype: STICKER_AUDIO_MIMETYPE, seconds };
+      delete audioPart.ptt;
+      const sidecar = await audioStreamingSidecar(audio, audioPart).catch(() => null);
+      if (sidecar) audioPart.streamingSidecar = sidecar;
+      else this.logger.warn("Sticker audio: the upload could not be re-encrypted identically, sending it without streamingSidecar");
+
       const userJid = this.sock.authState?.creds?.me?.id ?? this.sock.user?.id ?? "";
-      const message = buildAudioStickerMessage(jid, stickerMessage!, audioMessage!, {
-        userJid,
-        quoted,
-        mentions,
-        messageId: generateMessageIDV2(this.sock.user?.id),
-      });
-      await this.sock.relayMessage(jid, message.message!, { messageId: message.key.id! });
-      // relayMessage emits no messages.upsert: keep it for retries ourselves
-      this.sentMessages.remember(message);
+      const message = buildAudioStickerMessage(
+        jid,
+        { ...stickerMessage!, isAnimated: isAnimatedWebp(sticker), stickerSentTs: Date.now() },
+        audioPart,
+        { userJid, quoted, mentions, messageId: generateMessageIDV2(this.sock.user?.id) }
+      );
+      const relayContent = toAudioStickerRelayContent(message.message!);
+      await this.sock.relayMessage(jid, relayContent, { messageId: message.key.id! });
+      // relayMessage emits no messages.upsert: keep it for retries and quotes ourselves
+      this.sentMessages.remember({ ...message, message: relayContent });
+      this.soundStickers.remember(message.key.id, message.message!.stickerMessage);
       return message;
     }, { media: true });
   }

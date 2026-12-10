@@ -15,7 +15,7 @@ const { Image } = webpmux;
 const getRandomName = (ext: string) => `${Math.random().toString(36).slice(2)}.${ext}`;
 
 /** A Buffer, an http(s) URL or a local file path as a Buffer; `null` when it can't be read. */
-const loadMedia = async (media: string | Buffer | null | undefined): Promise<Buffer | null> => {
+export const loadMedia = async (media: string | Buffer | null | undefined): Promise<Buffer | null> => {
   let mediaBuffer: Buffer | null = null;
   try {
     if (Buffer.isBuffer(media)) {
