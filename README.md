@@ -142,7 +142,7 @@ The main entry point for the library.
 | `sendVideo({ to, media, text, mimetype?, gifPlayback? })` | Sends a video; `gifPlayback: true` plays it as a GIF. |
 | `sendAudio({ to, media, ptt?, mimetype? })` | Sends audio. Set `ptt: true` (or `voiceNote: true`) for a voice note. |
 | `sendDocument({ to, media, fileName, mimetype?, text? })` | Sends a file/document under its real name (`filename` still works). |
-| `sendSticker({ to, sticker })` | Sends a sticker: a WebP Buffer, URL or path (`media` makes one from an image/video). |
+| `sendSticker({ to, sticker, audio? })` | Sends a sticker: a WebP Buffer, URL or path (`media` makes one from an image/video). `audio` adds sound (**experimental**, see *Stickers with sound*). |
 | `getProfileInfo(jid)` | Get status and profile picture of a user. |
 | `getGroupInfo(jid)` | Get group metadata (participants, description, etc.). Cached, see *Groups* below. |
 | `getGroups()` | Every group the bot is in. |
@@ -183,6 +183,7 @@ When an event triggers, you receive an `IWAutoMessage` object. It wraps the raw 
 - `text`: Message content (Text/Caption).
 - `hasMedia`: Boolean, true if message contains media.
 - `mediaType`: 'image', 'video', 'audio', etc.
+- `stickerAudio`: the sound of a sticker with sound, `{ mimetype, fileSize, seconds }`, `null` for every other message (see *Stickers with sound*).
 - `mediaInfo`: details of the media, `null` without media: `{ type, mimetype, fileName, fileSize, seconds, width, height, ptt, gifPlayback, isAnimated }`. `type` is `"image" | "video" | "audio" | "document" | "sticker"`; `fileName` is the document's real name (`null` for other kinds); `ptt` marks a voice note, `gifPlayback` a GIF, `isAnimated` an animated sticker. Also on `quotedMessage`, and as `getMediaInfo(message)` for raw Baileys messages.
 - `isGroup`: Boolean.
 - `isStory`: Boolean.
@@ -197,6 +198,7 @@ These methods automatically reply to the current message (quote it).
 - `msg.react("❤️")`
 - `msg.read()` - Mark as read.
 - `msg.downloadMedia()` - Downloads media to disk or buffer.
+- `msg.downloadStickerAudio()` - Downloads the sound of a sticker with sound, same options as `downloadMedia` (default file `my_sticker_audio.ogg`). Throws an `AutoWAError` when there is none.
 - `msg.toSticker()` - Converts the message's media to a sticker buffer.
 
 ---
@@ -247,6 +249,31 @@ client.on("message", async (msg) => {
 ```
 
 > **Note:** `downloadMedia({ path })` always saves inside the current working directory; missing folders are created and paths escaping it (e.g. `../../etc/x`) are rejected. Unknown mime types are saved with a `.bin` extension. Use `{ asBuffer: true }` to store media anywhere else yourself.
+
+### Stickers with sound
+
+WhatsApp's stickers with sound arrive as a normal sticker: `hasMedia` is `true`, `mediaInfo.type` is `"sticker"` (`mediaType` is `"image"`, as for every sticker) and `downloadMedia()` gives the WebP. The sound is described by `stickerAudio` and downloaded with `downloadStickerAudio()`. A quoted sticker with sound (`msg.quotedMessage`) works the same way, and `msg.forward()` forwards it with its sound.
+
+```ts
+client.on("message", async (msg) => {
+  if (msg.stickerAudio) {
+    console.log(`sticker with ${msg.stickerAudio.seconds}s of ${msg.stickerAudio.mimetype}`);
+    const webp = await msg.downloadMedia({ asBuffer: true });
+    const ogg = await msg.downloadStickerAudio({ asBuffer: true });
+  }
+});
+```
+
+The raw Baileys content is `audioStickerMessage: { message: { stickerMessage: { ..., audioMessage } } }`. Its live shape hasn't been confirmed, so the sound is also accepted next to the sticker inside the wrapper, or on a `stickerMessage` without the wrapper. `msg.message` is rewritten to `{ stickerMessage: { ..., audioMessage } }`; `getStickerAudio()`, `getStickerAudioMessage()` and `unwrapAudioSticker()` do the same for raw messages.
+
+**Sending (experimental).** `audio` on `sendSticker` / `replyWithSticker` takes an audio or video file (Buffer, URL or path), or `true` to use the sound of `media`:
+
+```ts
+await client.sendSticker({ to, media: "./cat.mp4", audio: true }); // animated sticker + its own sound
+await client.sendSticker({ to, sticker: webpBuffer, audio: "./meow.mp3", audioMaxSeconds: 5 });
+```
+
+The sound is converted to mono Ogg/Opus with ffmpeg (needs libopus) and cut to `audioMaxSeconds` (default 10: WhatsApp publishes no limit for sounds, 10 s is its animated sticker limit). Sticker and sound are uploaded separately and relayed as one `audioStickerMessage`, since Baileys can't build it. This follows the protocol definition and **has not been verified on real devices**: WhatsApp may reject it, show a plain sticker or play no sound. When the audio can't be made, the usual `failMsg` / `mediaErrors` handling applies.
 
 ### Phone Numbers & JIDs
 `phoneToJid` converts a phone number into a WhatsApp JID. Device suffixes (`:12`) are stripped; `@lid` (linked-identity) ids, group ids (including old dashed ids), `@newsletter`, broadcast and other server JIDs (e.g. `@hosted`, `@bot`) keep their server:

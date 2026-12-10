@@ -150,3 +150,10 @@
 - feat: `sendSticker({ sticker })` / `replyWithSticker()` also take a WebP URL or local path, sent as is
 - feat: incoming messages (and `quotedMessage`) have `mediaInfo`: `{ type, mimetype, fileName, fileSize, seconds, width, height, ptt, gifPlayback, isAnimated }` (`null` without media), so the real document name, voice notes, GIFs and animated stickers can be told apart; `getMediaInfo()` and `detectAudioMimetype()` are exported
 - chore: Baileys 7.0.1, pinned with `~`. Its only change: WhatsApp's `<status>` stanzas (contacts' status updates) are now processed and acked; an unacked one could stall the offline backlog and every live message and receipt behind it. These updates may now reach `story` / `story-received` listeners more often
+
+### Unreleased
+
+- feat: stickers with sound (`audioStickerMessage`) arrive as normal stickers (`hasMedia`, `mediaInfo.type` `"sticker"`, `downloadMedia()` gives the WebP), also when quoted or inside an ephemeral message; `msg.message` is rewritten to `{ stickerMessage: { ..., audioMessage } }`. The nested and sibling shapes and a bare `stickerMessage.audioMessage` are all accepted, as the live structure is unconfirmed
+- feat: `stickerAudio` (`{ mimetype, fileSize, seconds }`, `null` for other messages) and `downloadStickerAudio(opts?)` (same options as `downloadMedia`, default file `my_sticker_audio.<ext>`, throws `AutoWAError` without sticker audio) on incoming and quoted messages; `msg.forward()` keeps the sound
+- feat (experimental): `sendSticker({ audio, audioMaxSeconds })` / `replyWithSticker` send a sticker with sound: audio or video input (or `audio: true` for the sound of `media`) converted to Ogg/Opus with ffmpeg, cut to 10 s by default, both parts uploaded and relayed as `audioStickerMessage`. Unverified on real devices: WhatsApp may reject it or show a plain sticker
+- feat: exported helpers `unwrapAudioSticker`, `getStickerAudio`, `getStickerAudioMessage`, `buildAudioStickerContent`, `buildAudioStickerMessage`, `STICKER_AUDIO_MIMETYPE`, `STICKER_AUDIO_MAX_SECONDS`

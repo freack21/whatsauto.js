@@ -8,16 +8,14 @@ import { ensureDir, remove } from "fs-extra";
 import { join } from "path";
 import Ffmpeg from "fluent-ffmpeg";
 import { getBuffer } from "./helper.js";
+import { STICKER_AUDIO_MAX_SECONDS } from "./audio-sticker.js";
 
 const { Image } = webpmux;
 
-export const makeWebpBuffer = async (options: IStickerOptions): Promise<Buffer | null> => {
-  const getRandomName = (ext: string) => `${Math.random().toString(36).slice(2)}.${ext}`;
+const getRandomName = (ext: string) => `${Math.random().toString(36).slice(2)}.${ext}`;
 
-  const { media, pack = "", author = "" } = options ?? ({} as IStickerOptions);
-
-  if (!media) return null;
-
+/** A Buffer, an http(s) URL or a local file path as a Buffer; `null` when it can't be read. */
+const loadMedia = async (media: string | Buffer | null | undefined): Promise<Buffer | null> => {
   let mediaBuffer: Buffer | null = null;
   try {
     if (Buffer.isBuffer(media)) {
@@ -32,7 +30,16 @@ export const makeWebpBuffer = async (options: IStickerOptions): Promise<Buffer |
   } catch {
     mediaBuffer = null;
   }
-  if (!mediaBuffer || !mediaBuffer.length) return null;
+  return mediaBuffer && mediaBuffer.length ? mediaBuffer : null;
+};
+
+export const makeWebpBuffer = async (options: IStickerOptions): Promise<Buffer | null> => {
+  const { media, pack = "", author = "" } = options ?? ({} as IStickerOptions);
+
+  if (!media) return null;
+
+  const mediaBuffer = await loadMedia(media);
+  if (!mediaBuffer) return null;
 
   const data: string = JSON.stringify({
     "sticker-pack-id": generateStickerID(),
@@ -97,3 +104,47 @@ export const makeWebpBuffer = async (options: IStickerOptions): Promise<Buffer |
 };
 
 export const generateStickerID = (): string => `whatsauto.js|${randomBytes(16).toString("hex")}`;
+
+/**
+ * The sound for a sticker with sound (experimental): the audio track of an audio or video file
+ * (Buffer, http(s) URL or local path) as mono 48 kHz Ogg/Opus, WhatsApp's voice note format, cut
+ * to `maxSeconds` (default `STICKER_AUDIO_MAX_SECONDS`, 10 s). Needs ffmpeg with libopus.
+ * Resolves to `null` when the media can't be read, has no audio track or ffmpeg fails.
+ */
+export const makeStickerAudioBuffer = async (
+  media: string | Buffer | null | undefined,
+  { maxSeconds = STICKER_AUDIO_MAX_SECONDS }: { maxSeconds?: number } = {}
+): Promise<Buffer | null> => {
+  const mediaBuffer = await loadMedia(media);
+  if (!mediaBuffer) return null;
+  const seconds = Number.isFinite(maxSeconds) && maxSeconds > 0 ? maxSeconds : STICKER_AUDIO_MAX_SECONDS;
+
+  let tempDir: string | null = null;
+  try {
+    const type = await fileTypeFromBuffer(mediaBuffer);
+    tempDir = join(tmpdir(), `stkaudio_${Math.random().toString(36).slice(2)}`);
+    await ensureDir(tempDir);
+
+    const inputName = join(tempDir, getRandomName(type?.ext ?? "bin"));
+    const outputName = join(tempDir, getRandomName("ogg"));
+    fs.writeFileSync(inputName, mediaBuffer);
+
+    const converted = await new Promise<boolean>((resolve) => {
+      Ffmpeg(inputName)
+        .on("error", () => resolve(false))
+        .on("end", () => resolve(true))
+        .noVideo()
+        .addOutputOptions(["-map", "0:a:0", "-t", String(seconds), "-ac", "1", "-ar", "48000", "-c:a", "libopus", "-b:a", "64k"])
+        .toFormat("ogg")
+        .save(outputName);
+    });
+
+    if (!converted || !fs.existsSync(outputName)) return null;
+    const out = fs.readFileSync(outputName);
+    return out.length ? out : null;
+  } catch {
+    return null;
+  } finally {
+    if (tempDir) await remove(tempDir).catch(() => {});
+  }
+};

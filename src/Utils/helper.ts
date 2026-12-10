@@ -7,19 +7,22 @@ import { CREDENTIALS } from "../Defaults/index.js";
 import axios from "axios";
 import mime from "mime";
 import { fileTypeFromBuffer } from "file-type";
+import { unwrapAudioSticker } from "./audio-sticker.js";
 
 const unwrapMessage = (m: proto.IMessage | null | undefined): proto.IMessage | null | undefined => {
-  // unwrap nested wrapper messages (ephemeral / viewOnce / documentWithCaption)
+  // unwrap nested wrapper messages (ephemeral / viewOnce / documentWithCaption / audioSticker)
   for (let i = 0; i < 5 && m; i++) {
     const inner =
       m.ephemeralMessage?.message ??
       m.viewOnceMessage?.message ??
       m.viewOnceMessageV2?.message ??
-      m.documentWithCaptionMessage?.message;
+      m.documentWithCaptionMessage?.message ??
+      m.audioStickerMessage?.message;
     if (!inner) break;
     m = inner;
   }
-  return m;
+  // a sticker with its sound as a sibling reads as one sticker
+  return unwrapAudioSticker(m);
 };
 
 export const getMediaMimeType = (msg: IWAutoMessage): string => {

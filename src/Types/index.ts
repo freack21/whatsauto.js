@@ -77,6 +77,15 @@ export interface IWAutoSendSticker extends IWAutoSendMessage {
   sticker?: Buffer | string | null;
   /** MIME type of `sticker`. Default `image/webp`. */
   mimetype?: string;
+  /**
+   * **Experimental.** Send a sticker with sound: the audio of an audio or video file (Buffer,
+   * http(s) URL or local path), or `true` to take it from `media`. It is converted to Ogg/Opus
+   * with ffmpeg and cut to `audioMaxSeconds`. Built from the protocol definition, not verified on
+   * real devices: WhatsApp may reject it or show it as a plain sticker.
+   */
+  audio?: Buffer | string | true;
+  /** Longest audio kept for `audio`, in seconds. Default 10 (WhatsApp's animated sticker limit). */
+  audioMaxSeconds?: number;
   hasMedia?: boolean;
   failMsg?: string;
 }
@@ -203,6 +212,19 @@ export interface IWAutoMessage extends WAMessage, IRepliable {
   downloadMedia: (opts?: IWAutoDownloadMedia) => Promise<string | Buffer | null>;
 
   /**
+   * Sound of a sticker with sound ("audio sticker"), `null` for every other message. The message
+   * itself reads as a normal sticker (`mediaInfo.type` `"sticker"`, `downloadMedia()` gives the WebP).
+   */
+  stickerAudio: IWAutoStickerAudio | null;
+
+  /**
+   * Download and decrypt the sound of an audio sticker, like `downloadMedia` (`asBuffer`, or saved
+   * as `<path>.<ext>` in the working directory, default `"my_sticker_audio"`). Throws an
+   * `AutoWAError` when the message has no sticker audio.
+   */
+  downloadStickerAudio: (opts?: IWAutoDownloadMedia) => Promise<string | Buffer | null>;
+
+  /**
    * react this message
    */
   react: (reaction: string) => Promise<WAMessage | undefined>;
@@ -256,6 +278,16 @@ export interface IWAutoMediaInfo {
   gifPlayback: boolean;
   /** Animated sticker */
   isAnimated: boolean;
+}
+
+/** The sound of a sticker with sound (`IWAutoMessage.stickerAudio`). */
+export interface IWAutoStickerAudio {
+  /** MIME type as sent (usually `"audio/ogg; codecs=opus"`), `""` when missing */
+  mimetype: string;
+  /** Size in bytes */
+  fileSize: number | null;
+  /** Duration in seconds */
+  seconds: number | null;
 }
 
 export type WAutoMessageUpdated = WAMessageUpdate & {
