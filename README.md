@@ -139,7 +139,7 @@ The main entry point for the library.
 | `health()` | State, account, uptime and sent / failed / received counters. |
 | `sendText({ to, text })` | Sends a text message. |
 | `sendImage({ to, media, text, mimetype? })` | Sends an image (URL, local path or Buffer). |
-| `sendVideo({ to, media, text, mimetype?, gifPlayback? })` | Sends a video; `gifPlayback: true` plays it as a GIF. |
+| `sendVideo({ to, media, text, mimetype?, gifPlayback?, ptv? })` | Sends a video; `gifPlayback: true` plays it as a GIF, `ptv: true` (or `videoNote: true`) sends a round video note (no caption). |
 | `sendAudio({ to, media, ptt?, mimetype? })` | Sends audio. Set `ptt: true` (or `voiceNote: true`) for a voice note. |
 | `sendDocument({ to, media, fileName, mimetype?, text? })` | Sends a file/document under its real name (`filename` still works). |
 | `sendSticker({ to, sticker, audio? })` | Sends a sticker: a WebP Buffer, URL or path (`media` makes one from an image/video). `audio` adds sound (see *Stickers with sound*). |
@@ -155,12 +155,14 @@ The main entry point for the library.
 - `mimetype`: passed to WhatsApp as is. Without it, images are labelled `image/jpeg`, videos `video/mp4`, stickers `image/webp` and documents get the type of their `fileName` extension. Set it for anything else, e.g. `image/webp`, `video/quicktime`.
 - `sendAudio` without `mimetype` detects MP3 (`audio/mpeg`), M4A (`audio/mp4`), AAC, AMR, WAV, WebM and FLAC from the buffer or the file extension; Ogg and unknown files stay `audio/ogg; codecs=opus`. Voice notes (`ptt: true`) play reliably only as Ogg/Opus.
 - `gifPlayback: true` (`sendVideo`): a short MP4 loops without sound like a GIF. Convert a real `.gif` to MP4 first.
+- `ptv: true` / `videoNote: true` (`sendVideo`, `replyWithVideo`): a video note, the round "instant video" recorded by holding the camera button (`ptvMessage`). WhatsApp shows no caption on video notes, so `text` is dropped, and `gifPlayback` is ignored. WhatsApp expects a square MP4 (H.264 / AAC, e.g. 480x480 or smaller) of up to 60 seconds; nothing is cropped or transcoded, and other videos are shown cut to a circle. To a channel (`@newsletter`) Baileys uploads it as a channel video note.
 - `fileName` (`sendDocument`): the name the recipient sees.
 
 ```ts
 await client.sendImage({ to, media: "./photo.webp", mimetype: "image/webp" });
 await client.sendVideo({ to, media: buffer, mimetype: "video/quicktime" });
 await client.sendVideo({ to, media: "https://example.com/loop.mp4", gifPlayback: true });
+await client.sendVideo({ to, media: "./round-480.mp4", ptv: true }); // video note
 await client.sendAudio({ to, media: "./song.mp3" }); // audio/mpeg, detected
 await client.sendAudio({ to, media: oggBuffer, ptt: true }); // voice note
 await client.sendDocument({ to, media: buffer, fileName: "Invoice March.pdf", mimetype: "application/pdf" });
@@ -184,7 +186,7 @@ When an event triggers, you receive an `IWAutoMessage` object. It wraps the raw 
 - `hasMedia`: Boolean, true if message contains media.
 - `mediaType`: 'image', 'video', 'audio', etc.
 - `stickerAudio`: the sound of a sticker with sound, `{ mimetype, fileSize, seconds }`, `null` for every other message (see *Stickers with sound*).
-- `mediaInfo`: details of the media, `null` without media: `{ type, mimetype, fileName, fileSize, seconds, width, height, ptt, gifPlayback, isAnimated }`. `type` is `"image" | "video" | "audio" | "document" | "sticker"`; `fileName` is the document's real name (`null` for other kinds); `ptt` marks a voice note, `gifPlayback` a GIF, `isAnimated` an animated sticker. Also on `quotedMessage`, and as `getMediaInfo(message)` for raw Baileys messages.
+- `mediaInfo`: details of the media, `null` without media: `{ type, mimetype, fileName, fileSize, seconds, width, height, ptt, gifPlayback, ptv, isAnimated }`. `type` is `"image" | "video" | "audio" | "document" | "sticker"`; `fileName` is the document's real name (`null` for other kinds); `ptt` marks a voice note, `gifPlayback` a GIF, `ptv` a video note (its `type` is `"video"`), `isAnimated` an animated sticker. Also on `quotedMessage`, and as `getMediaInfo(message)` for raw Baileys messages.
 - `isGroup`: Boolean.
 - `isStory`: Boolean.
 - `quotedMessage`: The message this message is replying to (if any).
@@ -249,6 +251,19 @@ client.on("message", async (msg) => {
 ```
 
 > **Note:** `downloadMedia({ path })` always saves inside the current working directory; missing folders are created and paths escaping it (e.g. `../../etc/x`) are rejected. Unknown mime types are saved with a `.bin` extension. Use `{ asBuffer: true }` to store media anywhere else yourself.
+
+### Video notes
+
+Video notes (the round "instant videos" recorded by holding the camera button, `ptvMessage` on the wire) read as videos: `hasMedia` is `true`, `mediaType` and `mediaInfo.type` are `"video"`, `mediaInfo.ptv` is `true` (`false` for every other media), `downloadMedia()` gives the MP4 (`video/mp4` when the message names no MIME type) and `toSticker()` works on them. The same holds inside ephemeral / view once messages and for `quotedMessage`. `msg.forward()` sends a video note again as a video note, labelled "Forwarded".
+
+```ts
+client.on("message", async (msg) => {
+  if (msg.mediaInfo?.ptv) {
+    const mp4 = await msg.downloadMedia({ asBuffer: true });
+    await msg.replyWithVideo(mp4, { videoNote: true }); // send one back
+  }
+});
+```
 
 ### Stickers with sound
 

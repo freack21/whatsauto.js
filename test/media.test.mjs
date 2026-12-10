@@ -206,6 +206,7 @@ describe("incoming: mediaInfo", () => {
       height: null,
       ptt: false,
       gifPlayback: false,
+      ptv: false,
       isAnimated: false,
     });
     assert.equal(m.mediaType, "document");

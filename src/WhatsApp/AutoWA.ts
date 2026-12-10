@@ -54,6 +54,7 @@ import {
   getRandomFromArrays,
   getContextInfo,
   withoutPlaceholderMediaUrl,
+  forwardableVideoNote,
 } from "../Utils/helper.js";
 import AutoWAEvent from "./AutoWAEvent.js";
 import { GroupManager } from "./Groups.js";
@@ -643,6 +644,7 @@ export class AutoWA {
         msg.message?.extendedTextMessage?.text ||
         msg.message?.imageMessage?.caption ||
         msg.message?.videoMessage?.caption ||
+        msg.message?.ptvMessage?.caption ||
         msg.message?.documentMessage?.caption ||
         "";
       msg.text = text;
@@ -1117,6 +1119,13 @@ export class AutoWA {
     }
   }
 
+  /**
+   * Send a video. `gifPlayback: true` plays it as a looping GIF; `ptv: true` (or `videoNote: true`)
+   * sends it as a video note, the round "instant video": its caption (`text`) is dropped because
+   * WhatsApp shows none on video notes, and `gifPlayback` is ignored. WhatsApp expects a square MP4
+   * (e.g. 480x480 or smaller) of up to 60 seconds for a video note; nothing is transcoded.
+   * To a channel (`@newsletter`) Baileys uploads a video note through its channel video note path.
+   */
   public async sendVideo({
     to,
     text = "",
@@ -1125,9 +1134,13 @@ export class AutoWA {
     failMsg,
     mimetype,
     gifPlayback,
+    ptv,
+    videoNote,
     ...props
   }: IWAutoSendMedia) {
     if (!media) throw new AutoWAError("'media' parameter must be Buffer or String URL");
+    // a video note (round "instant video") shows no caption and never plays as a GIF
+    const asVideoNote = Boolean(ptv || videoNote);
 
     const { receiver, msg } = await this.validateReceiver({
       from: to,
@@ -1145,9 +1158,9 @@ export class AutoWA {
                 url: media,
               }
               : media,
-          caption: text,
+          ...(asVideoNote ? { ptv: true } : { caption: text }),
           ...(mimetype ? { mimetype } : {}),
-          ...(gifPlayback ? { gifPlayback: true } : {}),
+          ...(gifPlayback && !asVideoNote ? { gifPlayback: true } : {}),
           mentions: props.mentions,
         },
         {
@@ -1488,7 +1501,7 @@ export class AutoWA {
 
     try {
       return await this.dispatch(receiver, {
-        forward: msg,
+        forward: forwardableVideoNote(msg),
         mentions: props.mentions,
         force: true,
       });

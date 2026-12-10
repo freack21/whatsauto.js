@@ -1,4 +1,4 @@
-import { proto, WAMessage } from "@whiskeysockets/baileys";
+import { normalizeMessageContent, proto, WAMessage } from "@whiskeysockets/baileys";
 import { IWAutoMediaInfo, IWAutoMessage, IWAutoPhoneToJid, WAutoMessageUpdated } from "../Types/index.js";
 import { ValidationError } from "../Error/index.js";
 import * as fs from "fs";
@@ -25,17 +25,22 @@ const unwrapMessage = (m: proto.IMessage | null | undefined): proto.IMessage | n
   return unwrapAudioSticker(m);
 };
 
+/** MIME type of a video note (`ptvMessage`) that carries none. */
+const VIDEO_NOTE_MIMETYPE = "video/mp4";
+
 export const getMediaMimeType = (msg: IWAutoMessage): string => {
   const message = unwrapMessage(msg?.message);
   if (!message) return "";
 
-  const { imageMessage, stickerMessage, videoMessage, documentMessage, audioMessage } = message;
+  const { imageMessage, stickerMessage, videoMessage, ptvMessage, documentMessage, audioMessage } = message;
 
   return to.string(
     imageMessage?.mimetype ??
       stickerMessage?.mimetype ??
       audioMessage?.mimetype ??
       videoMessage?.mimetype ??
+      // a video note (round "instant video") is an MP4 even when it names no type
+      (ptvMessage ? ptvMessage.mimetype || VIDEO_NOTE_MIMETYPE : undefined) ??
       documentMessage?.mimetype
   );
 };
@@ -52,16 +57,18 @@ const toNumber = (value: unknown): number | null => {
 
 /**
  * Details of the media in a message (kind, MIME type, document file name, size, duration,
- * dimensions, voice note / GIF / animated sticker flags), `null` when it carries no media.
+ * dimensions, voice note / video note / GIF / animated sticker flags), `null` when it carries no media.
+ * A video note (`ptvMessage`) reads as a `"video"` with `ptv: true`.
  */
 export const getMediaInfo = (msg: Pick<WAMessage, "message"> | null | undefined): IWAutoMediaInfo | null => {
   const message = unwrapMessage(msg?.message);
   if (!message) return null;
 
-  const { imageMessage, videoMessage, audioMessage, documentMessage, stickerMessage } = message;
+  const { imageMessage, videoMessage, ptvMessage, audioMessage, documentMessage, stickerMessage } = message;
   const found =
     (imageMessage && (["image", imageMessage] as const)) ||
     (videoMessage && (["video", videoMessage] as const)) ||
+    (ptvMessage && (["video", ptvMessage] as const)) ||
     (audioMessage && (["audio", audioMessage] as const)) ||
     (documentMessage && (["document", documentMessage] as const)) ||
     (stickerMessage && (["sticker", stickerMessage] as const)) ||
@@ -76,16 +83,18 @@ export const getMediaInfo = (msg: Pick<WAMessage, "message"> | null | undefined)
       proto.Message.IDocumentMessage &
       proto.Message.IStickerMessage
   >;
+  const ptv = !!ptvMessage && media === ptvMessage;
   return {
     type,
-    mimetype: to.string(m.mimetype),
+    mimetype: ptv ? m.mimetype || VIDEO_NOTE_MIMETYPE : to.string(m.mimetype),
     fileName: type === "document" && typeof m.fileName === "string" && m.fileName ? m.fileName : null,
     fileSize: toNumber(m.fileLength),
     seconds: toNumber(m.seconds),
     width: toNumber(m.width),
     height: toNumber(m.height),
     ptt: type === "audio" && m.ptt === true,
-    gifPlayback: type === "video" && m.gifPlayback === true,
+    gifPlayback: type === "video" && !ptv && m.gifPlayback === true,
+    ptv,
     isAnimated: type === "sticker" && m.isAnimated === true,
   };
 };
@@ -327,4 +336,18 @@ export function withoutPlaceholderMediaUrl<T extends { message?: Record<string, 
     }
   }
   return msg;
+}
+
+/**
+ * The message to hand to Baileys' `forward` for a video note: just its `ptvMessage` (and no
+ * `messageContextInfo`). Baileys marks the first field of the re-encoded message as forwarded,
+ * and `messageContextInfo` (field 35) comes before `ptvMessage` (field 66): the video note would
+ * keep the original `contextInfo` (quote, mentions) and lose the "Forwarded" label. It stays a
+ * `ptvMessage`, so the recipient gets a video note. Other messages are returned unchanged.
+ */
+export function forwardableVideoNote<T extends Pick<WAMessage, "message">>(msg: T): T {
+  const content = normalizeMessageContent(msg?.message);
+  const ptvMessage = content?.ptvMessage;
+  if (!ptvMessage) return msg;
+  return { ...msg, message: { ptvMessage } };
 }

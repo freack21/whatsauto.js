@@ -171,3 +171,7 @@
 ### Unreleased
 
 - docs: stickers with sound are no longer marked experimental: sending, replies and receiving were verified on Android and iPhone with 2.6.1
+- feat: video notes (round "instant videos", `ptvMessage`) are media: `hasMedia`, `mediaType` / `mediaInfo.type` `"video"`, the caption as `text`, `downloadMedia()` gives the MP4 (`video/mp4` when no MIME type is sent), `toSticker()`; also inside ephemeral / view once messages and in `quotedMessage`
+- feat: `mediaInfo.ptv` (`IWAutoMediaInfo.ptv`): `true` for a video note, `false` for every other media
+- feat: `sendVideo({ ptv: true })` (alias `videoNote: true`) and `replyWithVideo(media, { ptv: true })` send a video note through Baileys' `ptv` flag; the caption (`text`) is dropped, as WhatsApp shows none on video notes, and `gifPlayback` is ignored. Nothing is transcoded: WhatsApp expects a square MP4 of up to 60 s. To a channel (`@newsletter`) Baileys 7.2.0 uploads it as a channel video note (`ptvMessage` too)
+- fix: `msg.forward()` / `forwardMessage()` of a video note sends just its `ptvMessage` (exported as `forwardableVideoNote()`): it stays a video note and is labelled forwarded. With the received `messageContextInfo` first, Baileys marked that field instead and kept the original `contextInfo` (quote, mentions)

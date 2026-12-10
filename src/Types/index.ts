@@ -52,6 +52,17 @@ export interface IWAutoSendMedia extends IWAutoSendMessage {
   ptt?: boolean;
   /** `sendVideo`: play the video as a looping GIF (no sound). Default `false`. */
   gifPlayback?: boolean;
+  /**
+   * `sendVideo`: send as a video note, the round "instant video" recorded by holding the camera
+   * button (same as `videoNote`; Baileys' `ptv`). Default `false`. WhatsApp shows no caption on a
+   * video note, so `text` is dropped, and `gifPlayback` is ignored. WhatsApp expects a square MP4
+   * (H.264 / AAC, e.g. 480x480 or smaller) of up to 60 seconds; nothing is transcoded or cropped,
+   * other videos are shown cropped to a circle. To a channel (`@newsletter`) Baileys uploads it
+   * through its channel video note path (`ptvMessage` as well).
+   */
+  ptv?: boolean;
+  /** `sendVideo`: send as a video note (same as `ptv`). Default `false`. */
+  videoNote?: boolean;
   failMsg?: string;
 }
 
@@ -176,7 +187,7 @@ export interface IWAutoMessage extends WAMessage, IRepliable {
 
   /**
    * Details of the media in this message (document file name, MIME type, size, voice note,
-   * GIF / animated sticker flags), `null` when it has none
+   * video note, GIF / animated sticker flags), `null` when it has none
    */
   mediaInfo: IWAutoMediaInfo | null;
 
@@ -278,6 +289,8 @@ export interface IWAutoMediaInfo {
   ptt: boolean;
   /** Video sent as a GIF */
   gifPlayback: boolean;
+  /** Video sent as a video note (round "instant video", `ptvMessage` on the wire); `type` is `"video"` */
+  ptv: boolean;
   /** Animated sticker */
   isAnimated: boolean;
 }
