@@ -14,7 +14,8 @@ import {
   getContextInfo,
   ValidationError,
 } from "../dist/index.js";
-import { makeWebpBuffer } from "../dist/Utils/make-stiker.js";
+import { makeWebpBuffer, STICKER_ANIMATED_MAX_BYTES, STICKER_VIDEO_MAX_SECONDS } from "../dist/Utils/make-stiker.js";
+import webpmux from "node-webpmux";
 import { proto } from "@whiskeysockets/baileys";
 
 describe("phoneToJid", () => {
@@ -374,6 +375,25 @@ describe("makeWebpBuffer", () => {
     const again = await makeWebpBuffer({ media: out, pack: "p2" });
     assert.ok(Buffer.isBuffer(again));
     assert.ok(again.includes(Buffer.from('"sticker-pack-name":"p2"')));
+  });
+  test("a long, busy video becomes an animated sticker within WhatsApp's limits", { skip: !hasFfmpeg && "ffmpeg not installed" }, async () => {
+    // 12 s of noise at 720x1280: far over 500 KB at the first quality step
+    const video = join(tmpdir(), `sticker-${process.pid}-${Date.now()}.mp4`);
+    execFileSync("ffmpeg", [
+      "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=720x1280:rate=30", "-t", "12",
+      "-vf", "noise=alls=60:allf=t", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", video,
+    ]);
+    const out = await makeWebpBuffer({ media: video, pack: "pack" });
+    assert.ok(Buffer.isBuffer(out));
+    assert.ok(out.length <= STICKER_ANIMATED_MAX_BYTES + 1024, `${out.length} bytes`);
+    const img = new webpmux.Image();
+    await img.load(out);
+    assert.equal(img.width, 512);
+    assert.equal(img.height, 512);
+    assert.ok(img.frames.length > 1);
+    const ms = img.frames.reduce((sum, f) => sum + f.delay, 0);
+    assert.ok(ms <= STICKER_VIDEO_MAX_SECONDS * 1000 + 200, `${ms} ms`);
+    assert.ok(out.includes(Buffer.from('"sticker-pack-name":"pack"')));
   });
 });
 

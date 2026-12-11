@@ -175,3 +175,8 @@
 - feat: `mediaInfo.ptv` (`IWAutoMediaInfo.ptv`): `true` for a video note, `false` for every other media
 - feat: `sendVideo({ ptv: true })` (alias `videoNote: true`) and `replyWithVideo(media, { ptv: true })` send a video note through Baileys' `ptv` flag; the caption (`text`) is dropped, as WhatsApp shows none on video notes, and `gifPlayback` is ignored. Nothing is transcoded: WhatsApp expects a square MP4 of up to 60 s. To a channel (`@newsletter`) Baileys 7.2.0 uploads it as a channel video note (`ptvMessage` too)
 - fix: `msg.forward()` / `forwardMessage()` of a video note sends just its `ptvMessage` (exported as `forwardableVideoNote()`): it stays a video note and is labelled forwarded. With the received `messageContextInfo` first, Baileys marked that field instead and kept the original `contextInfo` (quote, mentions)
+
+### Unreleased
+
+- fix: stickers made from a video or GIF (`toSticker()`, `sendSticker({ media })`, `makeWebpBuffer`) keep at most the first 8 s (`STICKER_VIDEO_MAX_SECONDS`) and are brought under WhatsApp's 500 KB limit for animated stickers (`STICKER_ANIMATED_MAX_BYTES`): lossy WebP, looping, no audio, quality, frame rate and then size lowered step by step until it fits (the smallest result is used if none does). A 24 s TikTok video made an 8.3 MB sticker before. Images are converted as before
+- chore: Baileys 7.2.1 (`~7.2.1`). Baileys now unwraps `audioStickerMessage` in `normalizeMessageContent` and sets `mediatype="sticker"` for it; sending stickers with sound is unchanged

@@ -33,6 +33,53 @@ export const loadMedia = async (media: string | Buffer | null | undefined): Prom
   return mediaBuffer && mediaBuffer.length ? mediaBuffer : null;
 };
 
+/** Longest animation taken from a video or GIF for a sticker (seconds; WhatsApp plays up to about 10). */
+export const STICKER_VIDEO_MAX_SECONDS = 8;
+
+/** Size an animated sticker is brought under (WhatsApp's limit for animated stickers, 500 KB). */
+export const STICKER_ANIMATED_MAX_BYTES = 500 * 1024;
+
+/** Encoding tried in order for an animated sticker, until the WebP fits STICKER_ANIMATED_MAX_BYTES. */
+const ANIMATED_STEPS = [
+  { fps: 15, quality: 75, size: 512 },
+  { fps: 15, quality: 50, size: 512 },
+  { fps: 12, quality: 35, size: 512 },
+  { fps: 10, quality: 25, size: 384 },
+  { fps: 8, quality: 20, size: 320 },
+] as const;
+
+const isMovingMime = (mime: string) => mime.startsWith("video/") || mime === "image/gif";
+
+/** Lossy animated WebP on a transparent 512x512 canvas (content scaled to `size`), no audio, looping. */
+const animatedWebpOptions = ({ fps, quality, size }: (typeof ANIMATED_STEPS)[number]) => [
+  "-t",
+  String(STICKER_VIDEO_MAX_SECONDS),
+  "-an",
+  "-vf",
+  `fps=${fps},scale=${size}:${size}:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=#00000000`,
+  "-vcodec",
+  "libwebp",
+  "-lossless",
+  "0",
+  "-q:v",
+  String(quality),
+  "-compression_level",
+  // 6 is about five times slower for ~5% smaller files
+  "4",
+  "-loop",
+  "0",
+];
+
+const runFfmpeg = (input: string, output: string, options: string[]) =>
+  new Promise<boolean>((resolve) => {
+    Ffmpeg(input)
+      .on("error", () => resolve(false))
+      .on("end", () => resolve(true))
+      .addOutputOptions(options)
+      .toFormat("webp")
+      .save(output);
+  });
+
 export const makeWebpBuffer = async (options: IStickerOptions): Promise<Buffer | null> => {
   const { media, pack = "", author = "" } = options ?? ({} as IStickerOptions);
 
@@ -80,22 +127,29 @@ export const makeWebpBuffer = async (options: IStickerOptions): Promise<Buffer |
     const webpName = join(tempDir, getRandomName("webp"));
     fs.writeFileSync(inputName, mediaBuffer);
 
-    const converted = await new Promise<boolean>((resolve) => {
-      Ffmpeg(inputName)
-        .on("error", () => resolve(false))
-        .on("end", () => resolve(true))
-        .addOutputOptions([
-          "-vcodec",
-          "libwebp",
-          "-filter_complex",
-          "[0:v] fps=15,scale=512:512:force_original_aspect_ratio=decrease:eval=frame,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=white@0.0,split [a][b]; [a] palettegen=reserve_transparent=on:transparency_color=ffffff [p]; [b][p] paletteuse",
-        ])
-        .toFormat("webp")
-        .save(webpName);
-    });
+    if (!isMovingMime(type.mime)) {
+      const converted = await runFfmpeg(inputName, webpName, [
+        "-vcodec",
+        "libwebp",
+        "-filter_complex",
+        "[0:v] fps=15,scale=512:512:force_original_aspect_ratio=decrease:eval=frame,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=white@0.0,split [a][b]; [a] palettegen=reserve_transparent=on:transparency_color=ffffff [p]; [b][p] paletteuse",
+      ]);
+      if (!converted || !fs.existsSync(webpName)) return null;
+      return await getStickerBuffer(fs.readFileSync(webpName));
+    }
 
-    if (!converted || !fs.existsSync(webpName)) return null;
-    return await getStickerBuffer(fs.readFileSync(webpName));
+    // a video / GIF: at most STICKER_VIDEO_MAX_SECONDS, then lower quality until it fits WhatsApp's limit
+    let smallest: Buffer | null = null;
+    for (let i = 0; i < ANIMATED_STEPS.length; i++) {
+      if (!(await runFfmpeg(inputName, webpName, animatedWebpOptions(ANIMATED_STEPS[i]))) || !fs.existsSync(webpName)) continue;
+      const webp = fs.readFileSync(webpName);
+      if (!smallest || webp.length < smallest.length) smallest = webp;
+      if (webp.length <= STICKER_ANIMATED_MAX_BYTES) break;
+      // far too large: the next step won't be enough, skip it
+      if (webp.length > 2 * STICKER_ANIMATED_MAX_BYTES) i++;
+    }
+    if (!smallest) return null;
+    return await getStickerBuffer(smallest);
   } catch {
     return null;
   } finally {
