@@ -362,7 +362,8 @@ describe("audio stickers: sending (experimental)", () => {
     // relayed so that Baileys' getMediaType sees a sticker while the wrapper is encoded
     assert.ok(message.stickerMessage, "stickerMessage visible to getMediaType");
     assert.equal(Object.hasOwn(message, "stickerMessage"), false);
-    assert.equal(normalizeMessageContent(message), message);
+    // Baileys >= 7.2.1 unwraps audioStickerMessage itself: still a sticker carrying the sound
+    assert.ok(normalizeMessageContent(message).stickerMessage.audioMessage);
     const wire = proto.Message.decode(proto.Message.encode(message).finish());
     assert.equal(wire.stickerMessage, null);
     assert.ok(wire.audioStickerMessage.message.stickerMessage.audioMessage);
@@ -577,7 +578,7 @@ describe("audio stickers: wire form (patchMessageBeforeSending)", () => {
       const relay = toAudioStickerRelayContent(source);
       // what Baileys reads to set <enc mediatype> and the stanza type
       assert.ok(relay.stickerMessage.audioMessage);
-      assert.equal(normalizeMessageContent(relay), relay);
+      assert.ok(normalizeMessageContent(relay).stickerMessage.audioMessage);
       // what it encrypts
       assert.equal(Object.hasOwn(relay, "stickerMessage"), false);
       const bytes = proto.Message.encode(relay).finish();
