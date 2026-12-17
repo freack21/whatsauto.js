@@ -226,6 +226,7 @@ These methods automatically reply to the current message (quote it).
 | `group-member-promoted` | Members became admins. |
 | `group-member-demoted` | Members lost admin. |
 | `group-member-update` | Every participant change in one event (`action`: add, remove, promote, demote, modify). |
+| `history-messages` | The phone's answer to `fetchMessageHistory()`: `{ requestId, syncType, messages }` (never emitted as `message`). |
 
 ---
 
@@ -365,6 +366,31 @@ client.on("group-left", (e) => { /* the bot is gone: e.reason, e.removedBy, e.gr
 - Events are delivered in the order they arrived, with `group` already refreshed (or `null` if
   WhatsApp didn't answer within 10 seconds).
 - `group-member-update` still fires for every change, as before.
+
+---
+
+### Older messages of a chat (on demand)
+
+WhatsApp only sends history when a device is linked (Baileys emits it as `messaging-history.set`; whatsauto.js
+emits nothing for it). To load older messages of one chat later, ask the phone with the oldest message you have:
+
+```js
+client.on("history-messages", ({ requestId, messages }) => {
+  for (const msg of messages) console.log(msg.key.id, msg.key.fromMe, msg.text); // parsed like incoming messages
+});
+
+const requestId = await client.fetchMessageHistory({
+  chat: "6281234567890",                         // number or jid (@s.whatsapp.net, @g.us, @lid)
+  oldest: { id: oldest.key.id, fromMe: oldest.key.fromMe, participant: oldest.key.participant, timestamp: Number(oldest.messageTimestamp) * 1000 },
+  count: 50,                                     // 1-50
+});
+```
+
+- The phone must be online; it may answer with fewer messages, none, or not at all (use a timeout).
+- `requestId` is matched against WhatsApp's `peerDataRequestSessionId`, which may be `null`: fall back to the
+  chat of the messages.
+- History messages never fire `message`, `message-received`, ... and don't count in `health().received`.
+- `client.parseMessage(raw)` parses any raw Baileys `WAMessage` the same way, without emitting events.
 
 ---
 

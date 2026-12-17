@@ -497,3 +497,24 @@ export interface IWAutoGroupLeftEvent {
   /** Last known group info from the cache, `null` if the group was never cached. */
   group: IWAutoGroupInfo | null;
 }
+
+/** `client.fetchMessageHistory()`: older messages of `chat`, before the oldest one you have of it. */
+export interface IWAutoFetchHistory {
+  /** The chat: a phone number or jid (`@s.whatsapp.net`, `@g.us`, `@lid`), as WhatsApp addresses it. */
+  chat: string;
+  /** The oldest message you have of the chat: its key and its WhatsApp time (ms or Date). */
+  oldest: { id: string; fromMe?: boolean; participant?: string | null; timestamp: number | Date };
+  /** How many messages to ask for, 1-50 (default 50). */
+  count?: number;
+}
+
+/** The `history-messages` event: the phone's answer to `fetchMessageHistory`. */
+export interface IWAutoHistoryMessages {
+  sessionId: string;
+  /** The id `fetchMessageHistory` returned, when WhatsApp sends it back (null otherwise). */
+  requestId: string | null;
+  /** `proto.HistorySync.HistorySyncType` (6 = on demand). */
+  syncType: number;
+  /** Parsed like incoming messages (`parseMessage`), oldest first as WhatsApp sends them; may be empty. */
+  messages: IWAutoMessage[];
+}

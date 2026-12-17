@@ -6,6 +6,7 @@ import {
   IWAutoMessage,
   IWAutoDeleteMessage,
   WAutoMessageUpdated,
+  IWAutoHistoryMessages,
   SessionState,
   IWAutoHealth,
 } from "../Types/index.js";
@@ -49,6 +50,8 @@ export type AutoWAEvents = {
   "private-reaction-received": [IWAutoMessage];
   "private-reaction-sent": [IWAutoMessage];
 
+  /** The phone's answer to `fetchMessageHistory` (never emitted as live message events). */
+  "history-messages": [IWAutoHistoryMessages];
   "message-updated": [WAutoMessageUpdated];
   "group-member-update": [IGroupMemberUpdate];
   "group-joined": [IWAutoGroupJoinedEvent];

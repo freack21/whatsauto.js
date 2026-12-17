@@ -43,6 +43,7 @@ import {
   SessionState,
   IWAutoHealth,
   IWAutoMe,
+  IWAutoFetchHistory,
 } from "../Types/index.js";
 import {
   parseMessageStatusCodeToReadable,
@@ -103,6 +104,9 @@ export function toAutoWAError(error: unknown, context: { media?: boolean } = {})
     code = "MEDIA_FETCH_FAILED";
   return new AutoWAError(message, code);
 }
+
+/** Most messages one `fetchMessageHistory` request asks for (WhatsApp's own limit). */
+export const HISTORY_MAX_COUNT = 50;
 
 export class AutoWA {
   public logger: Logger;
@@ -543,6 +547,26 @@ export class AutoWA {
         }
       });
 
+      // answers to fetchMessageHistory only; the history WhatsApp sends on linking is left to Baileys' own event
+      this.sock.ev.on("messaging-history.set", (history) => {
+        if (Number(history.syncType) !== proto.HistorySync.HistorySyncType.ON_DEMAND || !this.sock.user) return;
+        const myJid = phoneToJid({ from: this.sock.user.id });
+        const messages: IWAutoMessage[] = [];
+        for (const raw of history.messages || []) {
+          try {
+            messages.push(this.buildMessage(raw, myJid));
+          } catch (error) {
+            this.logger.warn(`Failed parse history message: ${(error as Error).message}`);
+          }
+        }
+        this.events.emit("history-messages", {
+          sessionId: this.sessionId,
+          requestId: history.peerDataRequestSessionId || null,
+          syncType: Number(history.syncType),
+          messages,
+        });
+      });
+
       // the group manager listens first, so its cache is already fresh when the events below fire
       this.groups.attach(sock);
 
@@ -564,7 +588,8 @@ export class AutoWA {
     }
   }
 
-  private handleIncomingMessage(raw: WAMessage, myJid: string) {
+  /** A raw Baileys message parsed into an `IWAutoMessage` (text, media, quote, helpers); emits nothing. */
+  private buildMessage(raw: WAMessage, myJid: string): IWAutoMessage {
     let msg = raw as IWAutoMessage;
 
     const isDeletedMsg =
@@ -776,8 +801,13 @@ export class AutoWA {
     msg.quotedMessage && setupMsg(msg.quotedMessage);
 
     setupMsg(msg);
+    return msg;
+  }
 
+  private handleIncomingMessage(raw: WAMessage, myJid: string) {
+    const msg = this.buildMessage(raw, myJid);
     const { isStory, isReaction, isGroup } = msg;
+    const isDeletedMsg = raw.message?.protocolMessage?.type == proto.Message.ProtocolMessage.Type.REVOKE;
 
     if (msg.key.fromMe) {
       this.events.emit("message-sent", msg);
@@ -1335,6 +1365,38 @@ export class AutoWA {
     } catch (error) {
       this.logger.warn(`Failed reset presence: ${(error as AutoWAError).message}`);
     }
+  }
+
+  /**
+   * Parses a raw Baileys message (`WAMessage`, e.g. from `client.sock` events or a history sync) the
+   * same way incoming messages are parsed (text, media info and downloader, quote, reply helpers),
+   * without emitting any event. The session must be connected.
+   */
+  public parseMessage(raw: WAMessage): IWAutoMessage {
+    const me = this.sock?.user?.id;
+    if (!me) throw new AutoWAError("Session is not connected");
+    return this.buildMessage(raw, phoneToJid({ from: me }));
+  }
+
+  /**
+   * Asks the phone for older messages of one chat, before `oldest` (the oldest message you have of it).
+   * The phone answers later, if it is online, with the `history-messages` event carrying the returned
+   * request id (it may answer with fewer messages, none, or not at all). At most 50 per request.
+   */
+  public async fetchMessageHistory({ chat, oldest, count = HISTORY_MAX_COUNT }: IWAutoFetchHistory): Promise<string> {
+    if (!this.sock?.user) throw new AutoWAError("Session is not connected");
+    if (!chat) throw new ValidationError(Messages.paremetersRequired("chat"));
+    if (!oldest?.id) throw new ValidationError(Messages.paremetersRequired("oldest.id"));
+    const timestamp = oldest.timestamp instanceof Date ? oldest.timestamp.getTime() : Number(oldest.timestamp);
+    if (!Number.isFinite(timestamp) || timestamp <= 0) throw new ValidationError(Messages.paremetersNotValid("oldest.timestamp"));
+    const n = Math.min(HISTORY_MAX_COUNT, Math.max(1, Math.floor(Number(count) || HISTORY_MAX_COUNT)));
+    const key = {
+      remoteJid: phoneToJid({ from: chat }),
+      id: oldest.id,
+      fromMe: !!oldest.fromMe,
+      ...(oldest.participant ? { participant: oldest.participant } : {}),
+    };
+    return await this.sock.fetchMessageHistory(n, key, timestamp);
   }
 
   public async readMessage(msgs: IWAutoMessage[]) {
