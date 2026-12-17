@@ -180,3 +180,11 @@
 
 - fix: stickers made from a video or GIF (`toSticker()`, `sendSticker({ media })`, `makeWebpBuffer`) keep at most the first 8 s (`STICKER_VIDEO_MAX_SECONDS`) and are brought under WhatsApp's 500 KB limit for animated stickers (`STICKER_ANIMATED_MAX_BYTES`): lossy WebP, looping, no audio, quality, frame rate and then size lowered step by step until it fits (the smallest result is used if none does). A 24 s TikTok video made an 8.3 MB sticker before. Images are converted as before
 - chore: Baileys 7.2.1 (`~7.2.1`). Baileys now unwraps `audioStickerMessage` in `normalizeMessageContent` and sets `mediatype="sticker"` for it; sending stickers with sound is unchanged
+
+### v2.8.0
+
+- feat: `fetchMessageHistory({ chat, oldest, count })` asks the phone for older messages of one chat (before `oldest`: its `id`, `fromMe`, `participant` in groups and WhatsApp time in ms or a `Date`; `count` 1-50, default 50, `HISTORY_MAX_COUNT`) and returns the request id. Throws `ValidationError` on a missing chat / id / time and `AutoWAError` when not connected
+- feat: `history-messages` event (`IWAutoHistoryMessages`: `sessionId`, `requestId` = WhatsApp's `peerDataRequestSessionId` or `null`, `syncType`, `messages`) for on-demand history answers only (`HistorySyncType.ON_DEMAND`); the history WhatsApp sends on linking is still not emitted. Messages are parsed like incoming ones (text, media and downloader, quote, reply helpers, `fromMe`), never fire the live message events and don't count in `health().received`; an empty answer is emitted too
+- feat: `parseMessage(raw)` parses a raw Baileys `WAMessage` the same way, without emitting anything (needs a connection)
+- chore: Baileys 7.2.3 (`~7.2.3`): WhatsApp Web version update and business agent / chat assignment APIs; no change for whatsauto.js
+
