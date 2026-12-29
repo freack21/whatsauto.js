@@ -188,3 +188,7 @@
 - feat: `parseMessage(raw)` parses a raw Baileys `WAMessage` the same way, without emitting anything (needs a connection)
 - chore: Baileys 7.2.3 (`~7.2.3`): WhatsApp Web version update and business agent / chat assignment APIs; no change for whatsauto.js
 
+### v2.9.0
+
+- feat: `syncFullHistory` session option: Baileys also processes `FULL` history syncs (it skips them by default) and a new link is a "Desktop" browser, so the phone sends its full chat history on linking. It arrives through Baileys' `messaging-history.set` on `client.sock`; sessions linked before keep their browser
+- chore: Baileys 7.3.1 (`~7.3.1`): sticker packs, scheduled messages, HTTP agent / proxy options, and a 256 MB cap on unpacking history syncs; no change for whatsauto.js

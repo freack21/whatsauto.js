@@ -357,6 +357,14 @@ export interface IWAutoSessionConfig {
   mediaErrors?: "reply" | "throw";
   /** Emit `heartbeat` with `health()` this often while connected (ms). Default 60000, 0 = off. */
   heartbeatMs?: number;
+  /**
+   * Ask for the full chat history when the number is linked (default `false`: only the recent history
+   * WhatsApp sends to every new device). Baileys then also processes `FULL` history syncs, and a new link
+   * shows as a desktop app ("Desktop" browser), the kind of device the phone sends its full history to.
+   * The history arrives through Baileys' `messaging-history.set` on `client.sock`. A session linked
+   * before keeps its browser; link it again to change it.
+   */
+  syncFullHistory?: boolean;
   /** How long a number checked with WhatsApp stays known to exist (ms). Default 24h. */
   receiverCacheTtlMs?: number;
   /**

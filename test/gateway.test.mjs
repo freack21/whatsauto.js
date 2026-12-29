@@ -189,6 +189,14 @@ describe("anti-ban", () => {
     assert.deepEqual(JSON.parse(await store.read(c.sessionId, "whatsauto-meta")).browser, first);
   });
 
+  test("syncFullHistory: a new link shows as a desktop app", async () => {
+    const { c } = await client({ authStore: new MemoryAuthStore(), syncFullHistory: true });
+    const browser = await c.browserFor();
+    assert.equal(browser[1], "Desktop");
+    const { c: plain } = await client({ authStore: new MemoryAuthStore() });
+    assert.notEqual((await plain.browserFor())[1], "Desktop");
+  });
+
   test("sendQueue paces sends and caps them per minute", async () => {
     const q = new SendQueue({ minDelayMs: 40, maxDelayMs: 40 });
     const times = [];

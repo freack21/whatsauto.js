@@ -329,9 +329,10 @@ export class AutoWA {
     } catch {
       // unreadable meta: choose again
     }
+    // the full history goes to desktop apps only
     const [platform, name] = getRandomFromArrays(
       [Browsers.macOS, Browsers.ubuntu, Browsers.windows],
-      ["Chrome", "Firefox", "Safari"]
+      this.options.syncFullHistory ? ["Desktop"] : ["Chrome", "Firefox", "Safari"]
     );
     const browser = platform(name) as [string, string, string];
     await this.authStore
@@ -364,6 +365,8 @@ export class AutoWA {
         logger: this.options.logger?.child?.({ session: sessionId, module: "baileys" }, { level: "warn" }) ?? P,
         markOnlineOnConnect: false,
         browser,
+        // Baileys skips FULL history syncs by default
+        ...(this.options.syncFullHistory ? { shouldSyncHistoryMessage: () => true } : {}),
         // a retry to one device encodes this without patchMessageBeforeSending: keep the wire form
         getMessage: async (key) => toAudioStickerRelayContent(await this.sentMessages.get(key)),
         // stickers with sound are relayed unwrapped (mediatype "sticker") and wrapped on the wire

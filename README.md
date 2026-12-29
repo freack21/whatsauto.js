@@ -126,6 +126,7 @@ The main entry point for the library.
   - `humanize`: (boolean) Show "typing…" before a text, longer for longer texts. Default `false`.
   - `mediaErrors`: (`"reply"` | `"throw"`) A media message that can't be sent: reply `failMsg` (default) or throw a coded `AutoWAError`.
   - `heartbeatMs`: (number) Emit `heartbeat` with `health()` this often while connected. Default 60000, `0` = off.
+  - `syncFullHistory`: (boolean) Ask for the full chat history when the number is linked (Baileys also processes `FULL` history syncs; a new link shows as a desktop app). Default `false`. The history arrives through Baileys' `messaging-history.set` on `client.sock`.
   - `receiverCacheTtlMs`: (number) How long a number checked with WhatsApp stays known. Default 24h.
   - `logger`: (pino logger) Log through your logger (with `{ session }`) instead of the console.
 
